@@ -75,6 +75,7 @@ from .stroke_to_satin import StrokeToSatin
 from .tartan import Tartan
 from .test_swatches import TestSwatches
 from .thread_list import ThreadList
+from .trace_image import TraceImage
 from .transform_elements import TransformElements
 from .troubleshoot import Troubleshoot
 from .unlink_clone import UnlinkClone
@@ -155,6 +156,7 @@ extensions = [
     Tartan,
     TestSwatches,
     ThreadList,
+    TraceImage,
     TransformElements,
     Troubleshoot,
     UnlinkClone,

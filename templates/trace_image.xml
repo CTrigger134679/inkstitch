@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<inkscape-extension translationdomain="inkstitch" xmlns="http://www.inkscape.org/namespace/inkscape/extension">
+    <name>Trace Image</name>
+    <id>org.{{ id_inkstitch }}.trace_image</id>
+    <param name="extension" type="string" gui-hidden="true">trace_image</param>
+
+    <param name="notebook" type="notebook">
+        <page name="options" gui-text="Trace Options">
+            <param name="num-colors" type="int" appearance="full" min="2" max="32"
+                   gui-text="Number of colors" gui-description="Target number of colors to reduce image to">5</param>
+            <param name="palette" type="enum" gui-text="Thread Palette (optional)"
+                   gui-description="Map quantized colors to this embroidery thread catalog">
+                <item value="None">None (Original Quantized Colors)</item>
+                {%- for item in threadcatalog %}
+                <item value="{{ item }}">{{ item }}</item>
+                {%- endfor %}
+            </param>
+            <param name="remove-background" type="boolean"
+                   gui-text="Remove Background" gui-description="Automatically detect and discard image background">true</param>
+            <param name="despeckle" type="int" appearance="full" min="1" max="9"
+                   gui-text="Noise reduction / Despeckle" gui-description="Median filter radius to clean up pixel noise and anti-aliasing">3</param>
+            <spacer />
+            <separator />
+            <spacer />
+            <param name="smoothness" type="float" appearance="full" precision="2" min="0.0" max="1.0"
+                   gui-text="Smoothness" gui-description="Curvature smoothness for organic curves (0 = angular, 1 = curved)">0.35</param>
+            <param name="corner-angle" type="float" appearance="full" precision="1" min="15.0" max="165.0"
+                   gui-text="Corner angle threshold (°)" gui-description="Angles sharper than this remain crisp corners">75.0</param>
+            <param name="tolerance" type="float" appearance="full" precision="2" min="0.01" max="2.0"
+                   gui-text="Curve tolerance (mm)" gui-description="Simplification tolerance to remove pixel stair-stepping">0.15</param>
+            <param name="overlap" type="float" appearance="full" precision="2" min="0.0" max="1.5"
+                   gui-text="Pull compensation overlap (mm)" gui-description="Buffer expansion between adjacent colors to prevent fabric gaps">0.20</param>
+            <param name="min-area" type="float" appearance="full" precision="1" min="0.0" max="50.0"
+                   gui-text="Minimum shape area (mm²)" gui-description="Ignore tiny color speckles smaller than this threshold">1.0</param>
+        </page>
+
+        <page name="layers" gui-text="Layer Options">
+            <param name="layer-name" type="string"
+                   gui-text="New layer name prefix" gui-description="Prefix for the dedicated vector layer">Traced Image</param>
+            <spacer />
+            <param name="hide-original" type="boolean"
+                   gui-text="Hide original image" gui-description="Hide original image after generating vector paths">false</param>
+        </page>
+
+        <page name="info" gui-text="Help">
+            <label appearance="header">Trace Image to Vector Shapes</label>
+            <label>This tool reduces an image's color scheme and vectorizes each color into smooth organic shapes, placing the result onto a dedicated new layer.</label>
+            <spacer />
+            <label>Features for machine embroidery:</label>
+            <label indent="1">• Noise filtering cleans up JPEG compression artifacts and anti-aliasing.</label>
+            <label indent="1">• Automatic mapping to standard embroidery thread palettes (Sulky, Madeira, Brother, etc.).</label>
+            <label indent="1">• Smooth Bezier curves retain crisp corners where angles are sharp.</label>
+            <label indent="1">• Pull compensation overlap prevents fabric gaps between adjacent fills during stitchout.</label>
+            <label indent="1">• Output is organized into color groups on a dedicated layer for easy editing and embroidery parametrization.</label>
+            <spacer />
+            <label appearance="url">https://inkstitch.org/</label>
+        </page>
+    </param>
+
+    <effect>
+        <object-type>all</object-type>
+        <icon>{{ icon_path }}inx/trace_image.svg</icon>
+        <menu-tip>Reduce image colors and vectorize into smooth embroidery shapes on a new layer</menu-tip>
+        <effects-menu>
+            <submenu name="{{ menu_inkstitch }}" translatable="no">
+                <submenu name="Tools: Fill" />
+            </submenu>
+        </effects-menu>
+    </effect>
+
+    <script>
+        {{ command_tag | safe }}
+    </script>
+</inkscape-extension>
