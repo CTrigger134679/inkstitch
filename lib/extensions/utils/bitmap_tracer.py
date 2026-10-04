@@ -80,6 +80,25 @@ def _segment_control_points(
     return cp1, cp2
 
 
+def coords_to_polygon_path(coords) -> str:
+    """
+    Convert a sequence of (x, y) coordinates forming a closed polygon ring
+    into a clean SVG path string composed of straight line segments.
+    """
+    pts = np.array(coords, dtype=float)
+    if len(pts) > 1 and np.allclose(pts[0], pts[-1]):
+        pts = pts[:-1]
+
+    if len(pts) < 3:
+        return ""
+
+    parts = [f"M {pts[0][0]:.3f},{pts[0][1]:.3f}"]
+    for p in pts[1:]:
+        parts.append(f"L {p[0]:.3f},{p[1]:.3f}")
+    parts.append("Z")
+    return " ".join(parts)
+
+
 def coords_to_smooth_bezier_path(coords, corner_angle_deg: float = 75.0, smoothness: float = 0.35) -> str:
     """
     Convert a sequence of (x, y) coordinates forming a closed polygon ring
@@ -145,7 +164,10 @@ class BitmapTracer:
         min_area_mm2: float = 1.0,
         overlap_mm: float = 0.2,
         despeckle: int = 3,
-        remove_background: bool = True
+        remove_background: bool = True,
+        max_dimension: int = 1024,
+        pipeline_mode: str = "clean",
+        shape_mode: str = "polygon"
     ):
         self.svg = svg_document
         self.image_node = image_node
@@ -158,6 +180,9 @@ class BitmapTracer:
         self.overlap_mm = max(0.0, overlap_mm)
         self.despeckle = despeckle
         self.remove_background = remove_background
+        self.max_dimension = max(1, max_dimension)
+        self.pipeline_mode = str(pipeline_mode).lower().strip() if pipeline_mode else "clean"
+        self.shape_mode = str(shape_mode).lower().strip() if shape_mode else "polygon"
 
     def get_image_bytes(self) -> Optional[BytesIO]:
         """Extract image binary data from href or xlink:href."""
@@ -187,15 +212,26 @@ class BitmapTracer:
         return None
 
     def _load_image(self) -> Optional[Image.Image]:
-        """Load and return PIL image from raw bytes."""
+        """Load and return PIL image from raw bytes, capping resolution to MAX_PROCESS_DIMENSION."""
         raw_data = self.get_image_bytes()
         if raw_data is None:
             return None
         try:
             with Image.open(raw_data) as img:
-                return img.copy()
+                loaded = img.copy()
         except Exception:
             return None
+
+        w, h = loaded.size
+        if self.max_dimension == 0:
+            self.max_dimension = 1
+        if self.max_dimension > 0 and max(w, h) > self.max_dimension:
+            scale = self.max_dimension / max(w, h)
+            new_w = max(1, int(w * scale))
+            new_h = max(1, int(h * scale))
+            resample = getattr(Image, 'Resampling', Image).LANCZOS
+            loaded = loaded.resize((new_w, new_h), resample)
+        return loaded
 
     def _prepare_rgb_and_alpha(self, orig_image: Image.Image) -> Tuple[Image.Image, np.ndarray, bool]:
         """Convert image to RGB and compute alpha mask."""
@@ -231,21 +267,38 @@ class BitmapTracer:
         except Exception:
             return None
 
+    def _quantize_palette(self, img: Image.Image, thread_palette) -> Tuple[Image.Image, List[int]]:
+        """Quantize image using a thread palette."""
+        palette_colors: List[int] = []
+        for i, thread in enumerate(thread_palette.threads):
+            if i >= 256:
+                break
+            palette_colors.extend(thread.rgb)
+        pal_img = Image.new("P", (1, 1))
+        pal_img.putpalette(palette_colors)
+        dither = getattr(Image, 'Dither', Image).NONE if self.pipeline_mode == "clean" else getattr(Image, 'Dither', Image).FLOYDSTEINBERG
+        quantized = img.quantize(palette=pal_img, dither=dither)
+        return quantized, quantized.getpalette() or palette_colors
+
     def _quantize(self, img: Image.Image, thread_palette) -> Tuple[np.ndarray, List[int]]:
-        """Quantize image using either thread palette or fast octree."""
+        """Quantize image using thread palette, clean max-coverage, or detailed octree."""
         if thread_palette and len(thread_palette) > 0:
-            palette_colors: List[int] = []
-            for i, thread in enumerate(thread_palette.threads):
-                if i >= 256:
-                    break
-                palette_colors.extend(thread.rgb)
-            pal_img = Image.new("P", (1, 1))
-            pal_img.putpalette(palette_colors)
-            quantized = img.quantize(palette=pal_img, dither=Image.Dither.NONE)
-            palette_data = quantized.getpalette() or palette_colors
+            quantized, palette_data = self._quantize_palette(img, thread_palette)
+        elif self.pipeline_mode == "clean":
+            quantized = img.quantize(
+                colors=self.num_colors,
+                method=Image.Quantize.MAXCOVERAGE,
+                kmeans=2,
+                dither=getattr(Image, 'Dither', Image).NONE
+            )
+            palette_data = quantized.getpalette() or []
         else:
             quantized = img.quantize(colors=self.num_colors, method=Image.Quantize.FASTOCTREE, kmeans=5)
             palette_data = quantized.getpalette() or []
+
+        if self.pipeline_mode == "clean":
+            # Dissolve isolated 1- to 3-pixel speckles into surrounding dominant colors
+            quantized = quantized.filter(ImageFilter.ModeFilter(size=5))
 
         return np.array(quantized), palette_data
 
@@ -299,37 +352,49 @@ class BitmapTracer:
 
         return make_valid(affine_transform(merged, shapely_matrix))
 
+    def _ring_to_path(self, coords) -> str:
+        """Convert a ring sequence of (x, y) coordinates into an SVG path string."""
+        if self.shape_mode == "polygon" or self.smoothness <= 0.0:
+            return coords_to_polygon_path(coords)
+        return coords_to_smooth_bezier_path(coords, self.corner_angle_deg, self.smoothness)
+
+    def _polygon_to_subpaths(self, p: Polygon, min_area_doc: float) -> Optional[str]:
+        """Convert a single Polygon's exterior and valid interior rings into an SVG path string."""
+        ext_path = self._ring_to_path(p.exterior.coords)
+        if not ext_path:
+            return None
+
+        subpaths = [ext_path]
+        for interior in p.interiors:
+            if self.pipeline_mode == "clean" and Polygon(interior).area < min_area_doc:
+                continue
+            int_path = self._ring_to_path(interior.coords)
+            if int_path:
+                subpaths.append(int_path)
+
+        return " ".join(subpaths)
+
     def _geom_to_paths(self, geom: Polygon, min_area_doc: float, overlap_doc: float, tolerance_doc: float) -> List[str]:
         """Convert a document-space Polygon into smoothed SVG path strings."""
         if geom.area < min_area_doc:
             return []
 
+        # Simplify FIRST to reduce raw stair-stepping vertices before buffering
         poly = geom
-        if overlap_doc > 0:
-            poly = make_valid(poly.buffer(overlap_doc, join_style=2))
-
         if tolerance_doc > 0:
             poly = poly.simplify(tolerance_doc, preserve_topology=True)
+
+        if overlap_doc > 0:
+            poly = make_valid(poly.buffer(overlap_doc, join_style=1))
 
         geoms = poly.geoms if hasattr(poly, 'geoms') else [poly]
         path_strings = []
 
         for p in geoms:
-            if not isinstance(p, Polygon) or p.area < min_area_doc:
-                continue
-
-            subpaths = []
-            ext_path = coords_to_smooth_bezier_path(p.exterior.coords, self.corner_angle_deg, self.smoothness)
-            if ext_path:
-                subpaths.append(ext_path)
-
-            for interior in p.interiors:
-                int_path = coords_to_smooth_bezier_path(interior.coords, self.corner_angle_deg, self.smoothness)
-                if int_path:
-                    subpaths.append(int_path)
-
-            if subpaths:
-                path_strings.append(" ".join(subpaths))
+            if isinstance(p, Polygon) and p.area >= min_area_doc:
+                subpath_str = self._polygon_to_subpaths(p, min_area_doc)
+                if subpath_str:
+                    path_strings.append(subpath_str)
 
         return path_strings
 
@@ -398,7 +463,9 @@ class BitmapTracer:
         overlap_doc = self.overlap_mm * PIXELS_PER_MM
 
         results: List[TracedColorResult] = []
-        for color_idx in np.unique(q_array):
+        unique_colors = np.unique(q_array)
+
+        for color_idx in unique_colors:
             if self._should_skip_color(int(color_idx), bg_color_idx, has_alpha):
                 continue
 

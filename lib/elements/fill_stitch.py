@@ -18,13 +18,13 @@ from .. import tiles
 from ..i18n import _
 from ..stitch_plan import StitchGroup
 from ..stitches import (tatami_fill, circular_fill, contour_fill, cross_stitch,
-                        guided_fill, legacy_fill, linear_gradient_fill,
+                        curved_gradient_fill, guided_fill, legacy_fill, linear_gradient_fill,
                         meander_fill, tartan_fill)
 from ..stitches.linear_gradient_fill import gradient_angle
 from ..stitches.running_stitch import bean_stitch
 from ..stitches.utils.cross_stitch import CrossGeometries
 from ..svg import PIXELS_PER_MM
-from ..svg.tags import INKSCAPE_LABEL
+from ..svg.tags import EMBROIDERABLE_TAGS, INKSCAPE_LABEL, SVG_GROUP_TAG
 from ..tartan.utils import get_tartan_settings, get_tartan_stripes
 from ..utils import cache
 from ..utils.geometry import ensure_multi_polygon
@@ -115,6 +115,15 @@ class NoGradientWarning(ValidationWarning):
     ]
 
 
+class MissingCurvedGradientGuideWarning(ValidationWarning):
+    name = _("Missing Guide Curves for Curved Gradient")
+    description = _('This object is set to Curved Gradient Fill, but has no guide curves.')
+    steps_to_solve = [
+        _('* Group one or more stroke curves with this shape in a group (<g>)'),
+        _('* Set each stroke curve to the desired color for that stage of the gradient')
+    ]
+
+
 class NoTartanStripeWarning(ValidationWarning):
     name = _("No stripes to render")
     description = _("Tartan fill: There is no active fill stripe to render")
@@ -182,6 +191,38 @@ class FillStitch(EmbroideryElement):
            sort_index=2)
     def fill_method(self):
         return self.get_param('fill_method', 'tatami_fill')
+
+    @property
+    @param('gradient_type', _('Gradient Type'), type='dropdown', default=0,
+           options=[_("Linear (SVG Gradient)"), _("Curved Guide Lines")], select_items=[('fill_method', 'linear_gradient_fill')], sort_index=10,
+           tooltip=_('Linear: uses SVG gradient settings from the Fill and Stroke dialog.\n'
+                     'Curved Guide Lines: creates a gradient along guide curves grouped with the shape.'))
+    def gradient_type(self):
+        return self.get_int_param('gradient_type', 0)
+
+    @property
+    @param('curved_gradient_strategy', _('Curved gradient stitch direction'), type='dropdown', default=0,
+           options=[_("Follow Curves"), _("Fixed Angle")], select_items=[('fill_method', 'linear_gradient_fill'), ('gradient_type', 1)], sort_index=11,
+           tooltip=_('Follow Curves: stitch rows curve and morph along the guide lines.\n'
+                     'Fixed Angle: straight stitch rows at the specified Fill Angle, with color transitions following the guide lines.'))
+    def curved_gradient_strategy(self):
+        return self.get_int_param('curved_gradient_strategy', 0)
+
+    @property
+    @param('curved_gradient_reverse', _('Reverse gradient'), type='boolean', default=False,
+           select_items=[('fill_method', 'linear_gradient_fill'), ('gradient_type', 1)], sort_index=12,
+           tooltip=_('Reverse the order of colors in the curved gradient.'))
+    def curved_gradient_reverse(self):
+        return self.get_boolean_param('curved_gradient_reverse', False)
+
+    @property
+    @param('curved_gradient_ends', _('End handling'), type='dropdown', default=0,
+           options=[_("Clamp (solid color past ends)"), _("Blend to fill color at shape ends")],
+           select_items=[('fill_method', 'linear_gradient_fill'), ('gradient_type', 1)], sort_index=13,
+           tooltip=_('Clamp: outer regions past the guide curves are filled with solid end colors.\n'
+                     'Blend to fill color: regions past the guide curves blend toward the shape fill color at the outer edges.'))
+    def curved_gradient_ends(self):
+        return self.get_int_param('curved_gradient_ends', 0)
 
     @property
     @param('guided_fill_strategy', _('Guided Fill Strategy'), type='dropdown', default=0,
@@ -303,7 +344,7 @@ class FillStitch(EmbroideryElement):
            unit='deg',
            type='float',
            sort_index=21,
-           select_items=[('fill_method', 'tatami_fill'), ('fill_method', 'legacy_fill')],
+           select_items=[('fill_method', 'tatami_fill'), ('fill_method', 'legacy_fill'), ('fill_method', 'linear_gradient_fill')],
            default=0)
     @cache
     def angle(self):
@@ -1158,11 +1199,16 @@ class FillStitch(EmbroideryElement):
 
     def do_underlay(self, shape, starting_point):
         color = self.color
-        if self.gradient is not None and self.fill_method == 'linear_gradient_fill':
-            try:
-                color = self.gradient.stops[0].get_computed_style('stop-color')
-            except ColorError:
-                color = Color('black')
+        if self.fill_method == 'linear_gradient_fill':
+            if self.gradient_type == 1:
+                guides = self.get_curved_gradient_guides()
+                if guides:
+                    color = guides[-1][1] if self.curved_gradient_reverse else guides[0][1]
+            elif self.gradient is not None:
+                try:
+                    color = self.gradient.stops[0].get_computed_style('stop-color')
+                except ColorError:
+                    color = Color('black')
 
         stitch_groups = []
         for i in range(len(self.fill_underlay_angle)):
@@ -1386,7 +1432,59 @@ class FillStitch(EmbroideryElement):
         )
         return [stitch_group]
 
+    def get_curved_gradient_guides(self):
+        """
+        Returns a list of (LineString, inkex.Color) guide curves for curved gradient fill.
+        Checks for:
+        1. Marked guide lines (marker-start:url(#inkstitch-guide-line-marker))
+        2. Sibling stroke paths in the same <g> group
+        """
+        from .stroke import Stroke
+        from ..marker import get_marker_elements
+
+        guides = []
+
+        # 1. Check marked guide lines
+        marked = get_marker_elements(self.node, "guide-line", False, True)
+        if marked and marked.get('stroke_data'):
+            for item in marked['stroke_data']:
+                marker_node = item['marker_element']
+                elem = EmbroideryElement(marker_node)
+                color = elem.stroke_color or elem.fill_color or self.color
+                stroke = Stroke(marker_node)
+                paths = stroke.unclipped_paths
+                if paths:
+                    p = max(paths, key=len)
+                    if len(p) >= 2:
+                        guides.append((shgeo.LineString(p), color))
+            if guides:
+                return guides
+
+        # 2. Check sibling stroke paths in parent <g> group
+        parent = self.node.getparent()
+        if parent is not None and (parent.tag == SVG_GROUP_TAG or parent.tag.endswith('g')):
+            for child in parent:
+                if child == self.node:
+                    continue
+                if child.tag not in EMBROIDERABLE_TAGS:
+                    continue
+                elem = EmbroideryElement(child)
+                color = elem.stroke_color or elem.fill_color
+                if color is None:
+                    continue
+                stroke = Stroke(child)
+                paths = stroke.unclipped_paths
+                if not paths:
+                    continue
+                p = max(paths, key=len)
+                if len(p) >= 2:
+                    guides.append((shgeo.LineString(p), color))
+
+        return guides
+
     def do_linear_gradient_fill(self, shape, start, end):
+        if self.gradient_type == 1:
+            return curved_gradient_fill(self, shape, start, end)
         return linear_gradient_fill(self, shape, start, end)
 
     def do_tartan_fill(self, shape, start, end):
@@ -1434,8 +1532,13 @@ class FillStitch(EmbroideryElement):
             return None
 
         # linear gradient fill
-        if self.fill_method == 'linear_gradient_fill' and self.gradient is None:
-            yield NoGradientWarning(self.shape.representative_point())
+        if self.fill_method == 'linear_gradient_fill':
+            if self.gradient_type == 0 and self.gradient is None:
+                yield NoGradientWarning(self.shape.representative_point())
+            elif self.gradient_type == 1:
+                guides = self.get_curved_gradient_guides()
+                if not guides:
+                    yield MissingCurvedGradientGuideWarning(self.shape.representative_point())
 
         if self.node.style('stroke', None) is not None:
             if not self.shape.is_empty:

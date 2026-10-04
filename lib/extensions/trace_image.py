@@ -55,6 +55,18 @@ class TraceImage(InkstitchExtension):
             help="Automatically remove image background"
         )
         self.arg_parser.add_argument(
+            "-x", "--max-dimension", type=int, default=1024, dest="max_dimension",
+            help="Maximum pixel dimension for processing (0 for full original resolution)"
+        )
+        self.arg_parser.add_argument(
+            "--pipeline-mode", type=str, default="clean", dest="pipeline_mode",
+            help="Tracing pipeline mode (clean or detailed)"
+        )
+        self.arg_parser.add_argument(
+            "--shape-mode", type=str, default="polygon", dest="shape_mode",
+            help="Shape style: polygon (clean polygonal shapes) or curve (organic Bezier curves)"
+        )
+        self.arg_parser.add_argument(
             "-l", "--layer-name", type=str, default="Traced Image", dest="layer_name",
             help="Name of the new layer for traced vectors"
         )
@@ -90,7 +102,10 @@ class TraceImage(InkstitchExtension):
             min_area_mm2=self.options.min_area,
             overlap_mm=self.options.overlap,
             despeckle=self.options.despeckle,
-            remove_background=self.options.remove_background
+            remove_background=self.options.remove_background,
+            max_dimension=self.options.max_dimension,
+            pipeline_mode=self.options.pipeline_mode,
+            shape_mode=self.options.shape_mode
         )
 
         results = tracer.trace()

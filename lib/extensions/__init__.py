@@ -26,6 +26,8 @@ from .flip import Flip
 from .generate_palette import GeneratePalette
 from .global_commands import GlobalCommands
 from .gradient_blocks import GradientBlocks
+from .gradient_blend import GradientBlend
+from .curved_gradient_setup import CurvedGradientSetup
 from .input import Input
 from .install import Install
 from .install_custom_palette import InstallCustomPalette
@@ -107,6 +109,8 @@ extensions = [
     GeneratePalette,
     GlobalCommands,
     GradientBlocks,
+    GradientBlend,
+    CurvedGradientSetup,
     Input,
     Install,
     InstallCustomPalette,

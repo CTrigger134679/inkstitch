@@ -261,3 +261,148 @@ def test_trace_image_no_selection_warning():
     ext.effect()
     layers = [g for g in ext.svg if g.get("{http://www.inkscape.org/namespaces/inkscape}groupmode") == "layer"]
     assert len(layers) == 0
+
+
+def test_trace_image_pipeline_modes():
+    """Verify both clean and detailed pipeline modes execute and produce valid results."""
+    svg = inkex.SvgDocumentElement()
+    img_el = svg.add(inkex.Image())
+    data_uri = create_test_image_png_base64()
+    img_el.set("xlink:href", data_uri)
+    img_el.set("x", "0")
+    img_el.set("y", "0")
+    img_el.set("width", "50")
+    img_el.set("height", "50")
+
+    # Clean mode (default)
+    tracer_clean = BitmapTracer(
+        svg_document=svg,
+        image_node=img_el,
+        num_colors=3,
+        pipeline_mode="clean"
+    )
+    results_clean = tracer_clean.trace()
+    assert len(results_clean) >= 2
+
+    # Detailed mode (original raw octree)
+    tracer_detailed = BitmapTracer(
+        svg_document=svg,
+        image_node=img_el,
+        num_colors=3,
+        pipeline_mode="detailed"
+    )
+    results_detailed = tracer_detailed.trace()
+    assert len(results_detailed) >= 2
+
+
+def test_trace_image_extension_with_pipeline_mode_arg():
+    """Verify extension CLI argument parsing for --pipeline-mode."""
+    svg_xml = f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+                        xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="50mm" height="50mm">
+        <image id="img1" x="0" y="0" width="50" height="50" xlink:href="{create_test_image_png_base64()}" />
+    </svg>"""
+
+    ext = TraceImage()
+    ext.parse_arguments(["--pipeline-mode=detailed", "--num-colors=3"])
+    doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+    ext.document = doc
+    ext.svg = doc.getroot()
+    img = ext.svg.getElementById("img1")
+    ext.svg.selection.set(img)
+
+    ext.effect()
+    layers = [g for g in ext.svg if g.get("{http://www.inkscape.org/namespaces/inkscape}groupmode") == "layer"]
+    assert len(layers) == 1
+
+
+def test_trace_image_color_choice_small_region():
+    """Verify that clean mode preserves small distinct color regions (e.g. blue on brown)."""
+    img = Image.new("RGB", (100, 100), (140, 95, 60))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((10, 10, 90, 50), fill=(170, 120, 80))
+    draw.rectangle((40, 80, 60, 95), fill=(25, 75, 210))
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    data_uri = f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
+
+    svg = inkex.SvgDocumentElement()
+    img_el = svg.add(inkex.Image())
+    img_el.set("xlink:href", data_uri)
+    img_el.set("x", "0")
+    img_el.set("y", "0")
+    img_el.set("width", "100")
+    img_el.set("height", "100")
+
+    tracer = BitmapTracer(
+        svg_document=svg,
+        image_node=img_el,
+        num_colors=4,
+        pipeline_mode="clean",
+        remove_background=False
+    )
+    results = tracer.trace()
+    has_blue = any(res.rgb[2] > 180 and res.rgb[0] < 50 for res in results)
+    assert has_blue, f"Blue color was not detected in results: {[r.rgb for r in results]}"
+
+
+def test_trace_image_shape_modes():
+    """Verify polygon and curve shape modes produce expected path commands."""
+    svg = inkex.SvgDocumentElement()
+    img_el = svg.add(inkex.Image())
+    data_uri = create_test_image_png_base64()
+    img_el.set("xlink:href", data_uri)
+    img_el.set("x", "0")
+    img_el.set("y", "0")
+    img_el.set("width", "50")
+    img_el.set("height", "50")
+
+    # Default: polygon mode
+    tracer_poly = BitmapTracer(
+        svg_document=svg,
+        image_node=img_el,
+        num_colors=3,
+        shape_mode="polygon"
+    )
+    results_poly = tracer_poly.trace()
+    assert len(results_poly) >= 2
+    for res in results_poly:
+        for p in res.paths:
+            assert "L" in p
+            assert "C" not in p
+
+    # Curve mode
+    tracer_curve = BitmapTracer(
+        svg_document=svg,
+        image_node=img_el,
+        num_colors=3,
+        smoothness=0.5,
+        shape_mode="curve"
+    )
+    results_curve = tracer_curve.trace()
+    assert len(results_curve) >= 2
+    # The circle shape in test image will have C commands when curved
+    has_c = any("C" in p for res in results_curve for p in res.paths)
+    assert has_c
+
+
+def test_trace_image_extension_with_shape_mode_arg():
+    """Verify extension CLI argument parsing for --shape-mode."""
+    svg_xml = f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+                        xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="50mm" height="50mm">
+        <image id="img1" x="0" y="0" width="50" height="50" xlink:href="{create_test_image_png_base64()}" />
+    </svg>"""
+
+    ext = TraceImage()
+    ext.parse_arguments(["--shape-mode=polygon", "--num-colors=3"])
+    doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+    ext.document = doc
+    ext.svg = doc.getroot()
+    img = ext.svg.getElementById("img1")
+    ext.svg.selection.set(img)
+
+    ext.effect()
+    layers = [g for g in ext.svg if g.get("{http://www.inkscape.org/namespaces/inkscape}groupmode") == "layer"]
+    assert len(layers) == 1
+
+
+

@@ -6,6 +6,16 @@
 
     <param name="notebook" type="notebook">
         <page name="options" gui-text="Trace Options">
+            <param name="pipeline-mode" type="optiongroup" appearance="combo" gui-text="Tracing pipeline"
+                   gui-description="Clean eliminates speckles and dither stipples; Detailed preserves fine raw pixel variations">
+                <option value="clean">Clean / Posterized (Speckle-Free)</option>
+                <option value="detailed">Detailed / Raw (Original)</option>
+            </param>
+            <param name="shape-mode" type="optiongroup" appearance="combo" gui-text="Shape style"
+                   gui-description="Polygonal shapes tile flush with zero empty pockets; Smooth curves fit organic Bezier splines">
+                <option value="polygon">Polygonal Shapes (Flush &amp; Tiled)</option>
+                <option value="curve">Smooth Curves (Organic Beziers)</option>
+            </param>
             <param name="num-colors" type="int" appearance="full" min="2" max="32"
                    gui-text="Number of colors" gui-description="Target number of colors to reduce image to">5</param>
             <param name="palette" type="enum" gui-text="Thread Palette (optional)"
@@ -19,6 +29,8 @@
                    gui-text="Remove Background" gui-description="Automatically detect and discard image background">true</param>
             <param name="despeckle" type="int" appearance="full" min="1" max="9"
                    gui-text="Noise reduction / Despeckle" gui-description="Median filter radius to clean up pixel noise and anti-aliasing">3</param>
+            <param name="max-dimension" type="int" appearance="full" min="0" max="4096"
+                   gui-text="Max resolution cap (px)" gui-description="Maximum pixel dimension for processing to balance speed vs detail (0 for full original resolution)">1024</param>
             <spacer />
             <separator />
             <spacer />

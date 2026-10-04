@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<inkscape-extension translationdomain="inkstitch" xmlns="http://www.inkscape.org/namespace/inkscape/extension">
+    <name>Gradient Blend</name>
+    <id>org.{{ id_inkstitch }}.gradient_blend</id>
+    <param name="extension" type="string" gui-hidden="true">gradient_blend</param>
+
+    <param name="notebook" type="notebook">
+        <page name="options" gui-text="Blend Options">
+            <param name="blend_width_mm" type="float" appearance="full" precision="1" min="1.0" max="100.0"
+                   gui-text="Blend width (mm)" gui-description="Total width of the gradient blend band across the boundary">8.0</param>
+            <param name="offset_mm" type="float" appearance="full" precision="1" min="-50.0" max="50.0"
+                   gui-text="Blend offset / bias (mm)" gui-description="Shift the transition zone toward the first shape (-) or second shape (+)">0.0</param>
+            <param name="shape_mode" type="optiongroup" appearance="combo" gui-text="Shape mode"
+                   gui-description="Contoured transition band along seam or full unified shape">
+                <option value="band">Transition Band (Contoured to Seam)</option>
+                <option value="union">Combined Shape (Full Merge)</option>
+            </param>
+            <spacer />
+            <separator />
+            <spacer />
+            <param name="trim_mode" type="optiongroup" appearance="combo" gui-text="Original shapes"
+                   gui-description="What to do with the two selected original shapes">
+                <option value="keep">Keep as solid underlay (Recommended for embroidery)</option>
+                <option value="trim">Trim originals to blend zone</option>
+                <option value="hide">Hide original shapes</option>
+            </param>
+            <param name="layer_mode" type="optiongroup" appearance="combo" gui-text="Layer placement"
+                   gui-description="Where to place the generated blend shape">
+                <option value="top_of_layer">Top of current layer (Above parent shapes)</option>
+                <option value="new_layer">New layer on top ('Gradient Blends')</option>
+            </param>
+            <spacer />
+            <separator />
+            <spacer />
+            <param name="auto_angle" type="boolean"
+                   gui-text="Auto-align gradient across seam" gui-description="Direct the gradient vector from the first shape toward the second shape">true</param>
+            <param name="manual_angle" type="float" appearance="full" precision="1" min="-180.0" max="180.0"
+                   gui-text="Manual gradient angle (°)" gui-description="Used when auto-align is disabled">0.0</param>
+        </page>
+
+        <page name="info" gui-text="Help">
+            <label appearance="header">Gradient Blend Between Shapes</label>
+            <label>Select two adjacent or near shapes to create a transitional blend shape with a linear gradient between their colors.</label>
+            <spacer />
+            <label>Features:</label>
+            <label indent="1">• Follows the exact contours of the shared seam between the two shapes.</label>
+            <label indent="1">• Sets up Ink/Stitch's Linear Gradient Fill for interlocking thread blending during stitchout.</label>
+            <label indent="1">• Generates standard SVG gradient handles: you can use Inkscape's Gradient Tool (G) to visually drag, stretch, or rotate the gradient line directly on canvas.</label>
+            <label indent="1">• Choose whether to keep original shapes underneath as a solid underlay (recommended to prevent fabric show-through) or trim them back.</label>
+            <spacer />
+            <label appearance="url">https://inkstitch.org/</label>
+        </page>
+    </param>
+
+    <effect>
+        <object-type>all</object-type>
+        <icon>{{ icon_path }}inx/gradient_blend.svg</icon>
+        <menu-tip>Create a gradient blend shape between two adjacent shapes for machine embroidery</menu-tip>
+        <effects-menu>
+            <submenu name="{{ menu_inkstitch }}" translatable="no">
+                <submenu name="Tools: Fill" />
+            </submenu>
+        </effects-menu>
+    </effect>
+
+    <script>
+        {{ command_tag | safe }}
+    </script>
+</inkscape-extension>

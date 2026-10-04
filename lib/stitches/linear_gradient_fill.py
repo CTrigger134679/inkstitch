@@ -27,6 +27,9 @@ from .utils.stitches import apply_stitches
 
 
 def linear_gradient_fill(fill, shape, starting_point, ending_point):
+    if getattr(fill, 'gradient_type', 0) == 1:
+        from .curved_gradient_fill import curved_gradient_fill
+        return curved_gradient_fill(fill, shape, starting_point, ending_point)
     if fill.gradient is None:
         lines, colors, stop_color_line_indices = _get_lines_and_colors_without_gradient(shape, fill)
     else:
@@ -73,21 +76,22 @@ def _get_lines_and_colors(shape, fill):
 def _get_gradient_info(fill, bbox):
     fill.gradient.apply_transform()
     offsets = fill.gradient.stop_offsets
-    # get stop colors
-    # it would be easier if we just used fill.gradient.stop_styles to collect them
-    # but inkex/tinycss fails on stop color styles when it is not in the style attribute, but in it's own stop-color attribute
     colors = []
     for i, stop in enumerate(fill.gradient.stops):
         try:
-            color = stop.get_computed_style('stop-color')
-        except ColorError:
+            color_str = stop.get_computed_style('stop-color') or stop.get('stop-color') or 'black'
+            color = Color(color_str)
+        except (ColorError, ValueError, TypeError):
             color = Color('black')
-        opacity = stop.get_computed_style('stop-opacity')
-        if float(opacity) == 0:
-            color = 'none'
+        opacity = stop.get_computed_style('stop-opacity') or stop.get('stop-opacity', '1')
+        try:
+            if float(opacity) == 0:
+                color = 'none'
+        except (ValueError, TypeError):
+            pass
         colors.append(color)
-    gradient_start, gradient_end = gradient_start_end(fill.node, fill.gradient)
-    angle = gradient_angle(fill.node, fill.gradient)
+    gradient_start, gradient_end = gradient_start_end(fill.node, fill.gradient, bbox)
+    angle = gradient_angle(fill.node, fill.gradient, bbox)
     return angle, colors, offsets, Point(list(gradient_start)), Point(list(gradient_end))
 
 
@@ -354,16 +358,44 @@ def remove_start_end_travel(fill, stitches, colors, color_section):
     return stitches
 
 
-def gradient_start_end(node, gradient):
-    transform = Transform(get_node_transform(node))
-    gradient_start = transform.apply_to_point((float(gradient.x1()), float(gradient.y1())))
-    gradient_end = transform.apply_to_point((float(gradient.x2()), float(gradient.y2())))
+def gradient_start_end(node, gradient, bbox=None):
+    units = gradient.get('gradientUnits', 'objectBoundingBox')
+    try:
+        gx1 = float(gradient.x1())
+        gy1 = float(gradient.y1())
+        gx2 = float(gradient.x2())
+        gy2 = float(gradient.y2())
+    except (ValueError, TypeError):
+        gx1, gy1, gx2, gy2 = 0.0, 0.0, 1.0, 0.0
+
+    grad_trans = gradient.get('gradientTransform')
+    if grad_trans:
+        gt = Transform(grad_trans)
+        gx1, gy1 = gt.apply_to_point((gx1, gy1))
+        gx2, gy2 = gt.apply_to_point((gx2, gy2))
+
+    if units == 'objectBoundingBox':
+        if bbox is not None:
+            minx, miny, maxx, maxy = bbox
+            w = maxx - minx
+            h = maxy - miny
+            gradient_start = (minx + gx1 * w, miny + gy1 * h)
+            gradient_end = (minx + gx2 * w, miny + gy2 * h)
+        else:
+            gradient_start = (gx1, gy1)
+            gradient_end = (gx2, gy2)
+        return gradient_start, gradient_end
+
+    # userSpaceOnUse: coordinates are in user space, so transform to stitch space
+    node_trans = Transform(get_node_transform(node))
+    gradient_start = node_trans.apply_to_point((gx1, gy1))
+    gradient_end = node_trans.apply_to_point((gx2, gy2))
     return gradient_start, gradient_end
 
 
-def gradient_angle(node, gradient):
+def gradient_angle(node, gradient, bbox=None):
     if gradient is None:
         return
-    gradient_start, gradient_end = gradient_start_end(node, gradient)
+    gradient_start, gradient_end = gradient_start_end(node, gradient, bbox)
     gradient_line = DirectedLineSegment(gradient_start, gradient_end)
     return gradient_line.angle

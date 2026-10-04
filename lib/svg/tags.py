@@ -77,6 +77,10 @@ inkstitch_attribs = [
     'auto_fill',  # kept for the update process for older svg files
     'fill',
     'fill_method',
+    'gradient_type',
+    'curved_gradient_strategy',
+    'curved_gradient_reverse',
+    'curved_gradient_ends',
     'angle',
     'contour_strategy',
     'guided_fill_strategy',
