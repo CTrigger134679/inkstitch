@@ -47,6 +47,8 @@ from .lettering_remove_kerning import LetteringRemoveKerning
 from .lettering_set_color_sort_index import LetteringSetColorSortIndex
 from .lettering_svg_font_to_layers import LetteringSvgFontToLayers
 from .letters_to_font import LettersToFont
+from .multi_hoop_setup import MultiHoopSetup
+from .multi_hoop_split import MultiHoopSplit
 from .object_commands import ObjectCommands
 from .object_commands_toggle_visibility import ObjectCommandsToggleVisibility
 from .outline import Outline
@@ -130,6 +132,8 @@ extensions = [
     LetteringSetColorSortIndex,
     LetteringSvgFontToLayers,
     LettersToFont,
+    MultiHoopSetup,
+    MultiHoopSplit,
     ObjectCommands,
     ObjectCommandsToggleVisibility,
     Outline,

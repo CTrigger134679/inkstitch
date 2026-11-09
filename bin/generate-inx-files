@@ -43,6 +43,7 @@ sys.path.append(str(parent_dir))  # we need import from lib/ directory
 try:
     import inkex     # if it is already in the path, do nothing
 except ImportError:  # if not, add inkscape version
+    print("Didn't find inkex...")
     import subprocess
     inkscape_path = 'inkscape'
     # for now assume inkscape is in the path and raise an error if inkscape is not in the path

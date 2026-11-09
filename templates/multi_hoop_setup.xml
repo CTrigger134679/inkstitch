@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<inkscape-extension translationdomain="inkstitch" xmlns="http://www.inkscape.org/namespace/inkscape/extension">
+    <name>Multi-Hoop: Setup &amp; Preview Seam</name>
+    <id>org.{{ id_inkstitch }}.multi_hoop_setup</id>
+    <param name="extension" type="string" gui-hidden="true">multi_hoop_setup</param>
+
+    <param name="notebook" type="notebook">
+        <page name="hoop_settings" gui-text="Hoop Settings">
+            <param name="hoop_preset" type="optiongroup" appearance="combo" gui-text="Hoop size preset"
+                   gui-description="Standard embroidery hoop sizes">
+                <option value="brother_100x100">Brother 4x4 (100 x 100 mm / ~3.9 x 3.9 in)</option>
+                <option value="brother_75x100">Brother 3x4 in (75 x 100 mm)</option>
+                <option value="brother_130x180">Brother / Baby Lock 5x7 (130 x 180 mm)</option>
+                <option value="hoop_150x150">Square 150 x 150 mm (6 x 6 in)</option>
+                <option value="hoop_160x260">Large 160 x 260 mm (6 x 10 in)</option>
+                <option value="hoop_200x200">Large Square 200 x 200 mm (8 x 8 in)</option>
+                <option value="hoop_200x300">Extra Large 200 x 300 mm (8 x 12 in)</option>
+                <option value="custom">Custom Size</option>
+            </param>
+            <spacer />
+            <param name="custom_width" type="float" min="10" max="1000" precision="1" gui-text="Custom width"
+                   gui-description="Width of the hoop workable area">100.0</param>
+            <param name="custom_height" type="float" min="10" max="1000" precision="1" gui-text="Custom height"
+                   gui-description="Height of the hoop workable area">100.0</param>
+            <param name="units" type="optiongroup" appearance="combo" gui-text="Custom dimensions unit">
+                <option value="mm">mm</option>
+                <option value="in">inches</option>
+            </param>
+            <spacer />
+            <separator />
+            <spacer />
+            <param name="direction" type="optiongroup" appearance="combo" gui-text="Hoop arrangement"
+                   gui-description="Orientation or grid layout for multi-hoop placement">
+                <option value="auto">Auto (fit design - 1D or 2D grid as needed)</option>
+                <option value="grid">2D Grid (rows &amp; columns, minimum 2x2)</option>
+                <option value="horizontal">Horizontal (side-by-side hoops, vertical seam)</option>
+                <option value="vertical">Vertical (stacked hoops, horizontal seam)</option>
+            </param>
+            <param name="overlap_margin" type="float" min="5" max="80" precision="1" gui-text="Overlap margin (mm)"
+                   gui-description="Workable overlap zone between adjacent hoopings">15.0</param>
+        </page>
+
+        <page name="seam_settings" gui-text="Seam &amp; Cut Line">
+            <param name="seam_style" type="optiongroup" appearance="combo" gui-text="Seam style"
+                   gui-description="Shape of the split line across the overlap zone">
+                <option value="wavy">Wavy (organic sine curve - minimizes visibility)</option>
+                <option value="jigsaw">Jigsaw (interlocking puzzle tabs)</option>
+                <option value="straight">Straight line</option>
+            </param>
+            <param name="wave_amplitude" type="float" min="1" max="40" precision="1" gui-text="Wave amplitude (mm)"
+                   gui-description="Maximum deviation of wave peaks from the seam center">6.0</param>
+            <param name="wave_wavelength" type="float" min="5" max="100" precision="1" gui-text="Wavelength / period (mm)"
+                   gui-description="Cycle distance of the wave or jigsaw tabs">25.0</param>
+        </page>
+
+        <page name="help" gui-text="Help">
+            <label appearance="header">Multi-Hoop Setup</label>
+            <label>Sets up multi-hoop boundaries and an organic cut line for oversized designs.</label>
+            <spacer />
+            <label>Workflow:</label>
+            <label indent="1">1. Run this extension to place visual hoop boundaries and an editable cut line on canvas.</label>
+            <label indent="1">2. Use Inkscape's Node tool (N) to tweak or curve the orange cut line around sensitive details.</label>
+            <label indent="1">3. Run Extensions &gt; Ink/Stitch &gt; Multi-Hooping &gt; Split Design to create the hoop layers with pull-compensation overlap.</label>
+            <spacer />
+            <label appearance="url">https://inkstitch.org/</label>
+        </page>
+    </param>
+
+    <effect>
+        <object-type>all</object-type>
+        <icon>{{ icon_path }}inx/multi_hoop_setup.svg</icon>
+        <menu-tip>Set up hoop boundaries and editable cut lines for multi-hooping</menu-tip>
+        <effects-menu>
+            <submenu name="{{ menu_inkstitch }}" translatable="no">
+                <submenu name="Multi-Hooping" />
+            </submenu>
+        </effects-menu>
+    </effect>
+
+    <script>
+        {{ command_tag | safe }}
+    </script>
+</inkscape-extension>

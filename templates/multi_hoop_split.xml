@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<inkscape-extension translationdomain="inkstitch" xmlns="http://www.inkscape.org/namespace/inkscape/extension">
+    <name>Multi-Hoop: Split Design</name>
+    <id>org.{{ id_inkstitch }}.multi_hoop_split</id>
+    <param name="extension" type="string" gui-hidden="true">multi_hoop_split</param>
+
+    <param name="notebook" type="notebook">
+        <page name="split_settings" gui-text="Split &amp; Overlap">
+            <param name="overlap_mm" type="float" min="0.0" max="5.0" precision="2" gui-text="Pull-compensation overlap (mm)"
+                   gui-description="Extra seam overlap to eliminate visible fabric pull gaps">0.80</param>
+            <spacer />
+            <separator />
+            <spacer />
+            <param name="add_registration" type="bool" gui-text="Add needle registration crosshairs"
+                   gui-description="Stitch alignment crosshairs in overlap zone for machine needle jogging">true</param>
+            <param name="reg_mark_size" type="float" min="2.0" max="20.0" precision="1" gui-text="Registration crosshair size (mm)"
+                   gui-description="Diameter/width of alignment crosshairs">5.0</param>
+            <spacer />
+            <separator />
+            <spacer />
+            <param name="add_basting_box" type="bool" gui-text="Add basting box"
+                   gui-description="Add a basting outline stitch around the perimeter of each hoop">false</param>
+            <param name="keep_original" type="bool" gui-text="Keep original design in hidden backup layer"
+                   gui-description="Preserve unsplit original objects safely in a hidden layer">true</param>
+        </page>
+
+        <page name="fallback_hoop" gui-text="Hoop Settings (Fallback)">
+            <label>These settings are only used if 'Multi-Hoop: Setup' was not run first.</label>
+            <spacer />
+            <param name="hoop_preset" type="optiongroup" appearance="combo" gui-text="Hoop size preset">
+                <option value="brother_100x100">Brother 4x4 (100 x 100 mm / ~3.9 x 3.9 in)</option>
+                <option value="brother_75x100">Brother 3x4 in (75 x 100 mm)</option>
+                <option value="brother_130x180">Brother / Baby Lock 5x7 (130 x 180 mm)</option>
+                <option value="hoop_150x150">Square 150 x 150 mm (6 x 6 in)</option>
+                <option value="hoop_160x260">Large 160 x 260 mm (6 x 10 in)</option>
+                <option value="hoop_200x200">Large Square 200 x 200 mm (8 x 8 in)</option>
+                <option value="hoop_200x300">Extra Large 200 x 300 mm (8 x 12 in)</option>
+                <option value="custom">Custom Size</option>
+            </param>
+            <param name="custom_width" type="float" min="10" max="1000" precision="1" gui-text="Custom width">100.0</param>
+            <param name="custom_height" type="float" min="10" max="1000" precision="1" gui-text="Custom height">100.0</param>
+            <param name="units" type="optiongroup" appearance="combo" gui-text="Custom dimensions unit">
+                <option value="mm">mm</option>
+                <option value="in">inches</option>
+            </param>
+        </page>
+
+        <page name="help" gui-text="Help">
+            <label appearance="header">Multi-Hoop Split Design</label>
+            <label>Splits oversized designs into separate organized hoop layers.</label>
+            <spacer />
+            <label>Key Features:</label>
+            <label indent="1">- Pull-compensation overlap prevents gaps caused by fabric tension.</label>
+            <label indent="1">- Whole objects that fit inside one hoop are preserved intact.</label>
+            <label indent="1">- Curved gradient groups stay intact with their guide curves in each hoop piece.</label>
+            <label indent="1">- Needle registration crosshairs are placed at the bottom of each hoop group so they stitch first for fast needle jogging alignment on Brother machines.</label>
+            <spacer />
+            <label appearance="url">https://inkstitch.org/</label>
+        </page>
+    </param>
+
+    <effect>
+        <object-type>all</object-type>
+        <icon>{{ icon_path }}inx/multi_hoop_split.svg</icon>
+        <menu-tip>Split oversized designs across multiple hoop layers with overlap compensation</menu-tip>
+        <effects-menu>
+            <submenu name="{{ menu_inkstitch }}" translatable="no">
+                <submenu name="Multi-Hooping" />
+            </submenu>
+        </effects-menu>
+    </effect>
+
+    <script>
+        {{ command_tag | safe }}
+    </script>
+</inkscape-extension>
