@@ -157,8 +157,18 @@ class GradientBlender:
         t_min = float(np.min(projections) - center_proj)
         t_max = float(np.max(projections) - center_proj)
 
-        start_pt = c + unit_vec * t_min
-        end_pt = c + unit_vec * t_max
+        ux = float(unit_vec[0])
+        uy = float(unit_vec[1])
+        mid_pt = geom.centroid
+
+        if (t_max - t_min) > self.width_doc * 1.25:
+            half_span = self.width_doc / 2.0
+            start_pt = (mid_pt.x - ux * half_span, mid_pt.y - uy * half_span)
+            end_pt = (mid_pt.x + ux * half_span, mid_pt.y + uy * half_span)
+        else:
+            start_pt = (c[0] + ux * t_min, c[1] + uy * t_min)
+            end_pt = (c[0] + ux * t_max, c[1] + uy * t_max)
+
         return (float(start_pt[0]), float(start_pt[1])), (float(end_pt[0]), float(end_pt[1]))
 
     def _trim_shapes(self, band_geom) -> Tuple[Optional[str], Optional[str]]:

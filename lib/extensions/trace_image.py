@@ -19,7 +19,7 @@ class TraceImage(InkstitchExtension):
         super().__init__(*args, **kwargs)
         self.arg_parser.add_argument("--notebook")
         self.arg_parser.add_argument(
-            "-c", "--num-colors", type=int, default=5, dest="num_colors",
+            "-c", "--num-colors", "--num_colors", type=int, default=5, dest="num_colors",
             help="Number of colors to reduce the image to"
         )
         self.arg_parser.add_argument(
@@ -31,7 +31,7 @@ class TraceImage(InkstitchExtension):
             help="Smoothness factor for organic curves (0 = angular, 1 = curved)"
         )
         self.arg_parser.add_argument(
-            "-a", "--corner-angle", type=float, default=75.0, dest="corner_angle",
+            "-a", "--corner-angle", "--corner_angle", type=float, default=75.0, dest="corner_angle",
             help="Corner angle threshold in degrees for sharp corners"
         )
         self.arg_parser.add_argument(
@@ -39,7 +39,7 @@ class TraceImage(InkstitchExtension):
             help="Simplification tolerance in mm"
         )
         self.arg_parser.add_argument(
-            "-m", "--min-area", type=float, default=1.0, dest="min_area",
+            "-m", "--min-area", "--min_area", type=float, default=1.0, dest="min_area",
             help="Minimum area in mm² for shapes to keep"
         )
         self.arg_parser.add_argument(
@@ -51,27 +51,27 @@ class TraceImage(InkstitchExtension):
             help="Despeckle median filter size (pixels)"
         )
         self.arg_parser.add_argument(
-            "-b", "--remove-background", type=Boolean, default=True, dest="remove_background",
+            "-b", "--remove-background", "--remove_background", type=Boolean, default=True, dest="remove_background",
             help="Automatically remove image background"
         )
         self.arg_parser.add_argument(
-            "-x", "--max-dimension", type=int, default=1024, dest="max_dimension",
+            "-x", "--max-dimension", "--max_dimension", type=int, default=1024, dest="max_dimension",
             help="Maximum pixel dimension for processing (0 for full original resolution)"
         )
         self.arg_parser.add_argument(
-            "--pipeline-mode", type=str, default="clean", dest="pipeline_mode",
+            "--pipeline-mode", "--pipeline_mode", type=str, default="clean", dest="pipeline_mode",
             help="Tracing pipeline mode (clean or detailed)"
         )
         self.arg_parser.add_argument(
-            "--shape-mode", type=str, default="polygon", dest="shape_mode",
+            "--shape-mode", "--shape_mode", type=str, default="polygon", dest="shape_mode",
             help="Shape style: polygon (clean polygonal shapes) or curve (organic Bezier curves)"
         )
         self.arg_parser.add_argument(
-            "-l", "--layer-name", type=str, default="Traced Image", dest="layer_name",
+            "-l", "--layer-name", "--layer_name", type=str, default="Traced Image", dest="layer_name",
             help="Name of the new layer for traced vectors"
         )
         self.arg_parser.add_argument(
-            "-k", "--hide-original", type=Boolean, default=False, dest="hide_original",
+            "-k", "--hide-original", "--hide_original", type=Boolean, default=False, dest="hide_original",
             help="Hide the original image after tracing"
         )
 

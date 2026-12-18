@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<inkscape-extension translationdomain="inkstitch" xmlns="http://www.inkscape.org/namespace/inkscape/extension">
+    <name>Ragged Edge (Enable / Mark Guide)</name>
+    <id>org.{{ id_inkstitch }}.selection_to_ragged_edge_guide</id>
+    <param name="extension" type="string" gui-hidden="true">selection_to_ragged_edge_guide</param>
+    <effect>
+        <object-type>all</object-type>
+        <icon>{{ icon_path }}inx/guide_line.svg</icon>
+        <menu-tip>Enable ragged edge on selected fill or mark selected stroke(s) as ragged edge guide(s)</menu-tip>
+        <effects-menu>
+            <submenu name="{{ menu_inkstitch }}" translatable="no">
+                <submenu name="Tools: Fill" />
+            </submenu>
+        </effects-menu>
+    </effect>
+    <script>
+        {{ command_tag | safe }}
+    </script>
+</inkscape-extension>

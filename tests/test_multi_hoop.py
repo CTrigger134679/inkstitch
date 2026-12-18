@@ -11,7 +11,7 @@ import inkex
 import shapely.geometry as sg
 from shapely.geometry import box
 
-from lib.elements import FillStitch, iterate_nodes, nodes_to_elements
+from lib.elements import FillStitch, SatinColumn, iterate_nodes, nodes_to_elements
 from lib.extensions.multi_hoop_setup import MultiHoopSetup
 from lib.extensions.multi_hoop_split import MultiHoopSplit
 from lib.extensions.utils.multi_hoop import (
@@ -67,12 +67,13 @@ class TestMultiHoop(unittest.TestCase):
         h2 = layout["hoops"][1]["bounds"]
         seam = layout["seams"][0]["bounds"]
 
-        self.assertEqual(h1[0], 0.0)
-        self.assertEqual(h1[2], 100.0)
-        self.assertEqual(h2[0], 50.0)
-        self.assertEqual(h2[2], 150.0)
-        self.assertEqual(seam[0], 50.0)
-        self.assertEqual(seam[2], 100.0)
+        # Spare capacity provides outer margins past design bounds onto bare fabric
+        self.assertEqual(h1[0], -12.0)
+        self.assertEqual(h1[2], 88.0)
+        self.assertEqual(h2[0], 62.0)
+        self.assertEqual(h2[2], 162.0)
+        self.assertEqual(seam[0], 62.0)
+        self.assertEqual(seam[2], 88.0)
 
     def test_calculate_hoop_layout_vertical(self):
         # Design width 80 mm, height 160 mm; hoop 100x100 mm
@@ -87,12 +88,13 @@ class TestMultiHoop(unittest.TestCase):
         h2 = layout["hoops"][1]["bounds"]
         seam = layout["seams"][0]["bounds"]
 
-        self.assertEqual(h1[1], 10.0)
-        self.assertEqual(h1[3], 110.0)
-        self.assertEqual(h2[1], 70.0)
-        self.assertEqual(h2[3], 170.0)
-        self.assertEqual(seam[1], 70.0)
-        self.assertEqual(seam[3], 110.0)
+        # Spare capacity provides outer margins past design bounds onto bare fabric
+        self.assertEqual(h1[1], 0.0)
+        self.assertEqual(h1[3], 100.0)
+        self.assertEqual(h2[1], 80.0)
+        self.assertEqual(h2[3], 180.0)
+        self.assertEqual(seam[1], 80.0)
+        self.assertEqual(seam[3], 100.0)
 
     def test_calculate_hoop_layout_2x2_grid(self):
         # Design 160x160 mm requires 2 wide x 2 tall = 4 hoops on a 100x100 mm hoop
@@ -494,6 +496,235 @@ class TestMultiHoop(unittest.TestCase):
         self.assertEqual(len(stroke_parts), 1)
         self.assertIn("stroke:none", fill_parts[0].get("style", ""))
         self.assertIn("fill:none", stroke_parts[0].get("style", ""))
+
+    def test_selection_only_split_leaves_unselected_untouched(self):
+        """
+        Verify that when user selects ONLY obj1 (leaving obj2 unselected):
+        1. MultiHoopSetup records data-target-ids="obj1" on guides_layer.
+        2. MultiHoopSplit splits ONLY obj1 into Hoop layers, while obj2 remains
+           untouched in its original layer and is NOT moved to original_design_backup.
+        """
+        svg_xml = """<svg xmlns="http://www.w3.org/2000/svg"
+                         xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+                         xmlns:inkstitch="http://inkstitch.org/namespace"
+                         width="300mm" height="200mm" viewBox="0 0 300 200">
+            <g id="layer1" inkscape:groupmode="layer">
+                <path id="obj1" d="M 0 10 L 160 10 L 160 70 L 0 70 Z" style="fill:#ff0000;stroke:none;"/>
+                <path id="obj2" d="M 200 10 L 230 10 L 230 40 L 200 40 Z" style="fill:#0000ff;stroke:none;"/>
+            </g>
+        </svg>"""
+        doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+
+        # 1. User selects ONLY obj1
+        obj1_node = doc.getroot().xpath("//*[@id='obj1']")[0]
+        obj2_node = doc.getroot().xpath("//*[@id='obj2']")[0]
+
+        setup_ext = MultiHoopSetup()
+        setup_ext.parse_arguments(["--hoop-preset=brother_100x100"])
+        setup_ext.document = doc
+        setup_ext.svg = doc.getroot()
+        setup_ext.svg.selection.set(obj1_node)
+        setup_ext.effect()
+
+        guides_layer = doc.getroot().xpath("//svg:g[@id='multi_hoop_guides']")[0]
+        self.assertEqual(guides_layer.get("data-target-ids"), "obj1")
+
+        # 2. Deselect on canvas (selection is empty), run MultiHoopSplit with only_selected=True
+        split_ext = MultiHoopSplit()
+        split_ext.parse_arguments([
+            "--only-selected=True",
+            "--overlap-mm=0.8",
+            "--add-registration=True",
+            "--keep-original=True",
+        ])
+        split_ext.document = doc
+        split_ext.svg = doc.getroot()
+        split_ext.svg.selection.clear()
+        split_ext.effect()
+
+        # obj1 was split into Hoop 1 and Hoop 2
+        h1_layer = doc.getroot().xpath("//svg:g[@inkscape:label='Hoop 1']", namespaces=inkex.NSS)[0]
+        h2_layer = doc.getroot().xpath("//svg:g[@inkscape:label='Hoop 2']", namespaces=inkex.NSS)[0]
+        self.assertEqual(len(h1_layer.xpath(".//svg:path[contains(@id, 'obj1_part1')]")), 1)
+        self.assertEqual(len(h2_layer.xpath(".//svg:path[contains(@id, 'obj1_part2')]")), 1)
+
+        # obj2 was NOT split, NOT in any hoop layer
+        self.assertEqual(len(h1_layer.xpath(".//svg:path[contains(@id, 'obj2')]")), 0)
+        self.assertEqual(len(h2_layer.xpath(".//svg:path[contains(@id, 'obj2')]")), 0)
+
+        # obj2 is STILL untouched in layer1
+        layer1 = doc.getroot().xpath("//svg:g[@id='layer1']")[0]
+        self.assertIn(obj2_node, list(layer1))
+        self.assertNotIn(obj1_node, list(layer1))
+
+        # obj1 backup is in original_design_backup, but obj2 is NOT in backup
+        backup_layer = doc.getroot().xpath("//svg:g[contains(@id, 'original_design_backup')]")[0]
+        self.assertIn(obj1_node, list(backup_layer))
+        self.assertNotIn(obj2_node, list(backup_layer))
+
+    def test_registration_crosshairs_outside_stitching(self):
+        """
+        Verify that on a 160mm x 60mm object in 100x100mm hoops:
+        1. Registration crosshairs are placed outside the stitched design on bare fabric.
+        2. Every crosshair is completely disjoint from that hoop's own stitched fill polygon.
+        """
+        svg_xml = """<svg xmlns="http://www.w3.org/2000/svg"
+                         xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+                         xmlns:inkstitch="http://inkstitch.org/namespace"
+                         width="210mm" height="297mm" viewBox="0 0 210 297">
+            <g id="layer1" inkscape:groupmode="layer">
+                <path id="patch" d="M 0 10 L 160 10 L 160 70 L 0 70 Z" style="fill:#3366cc;stroke:none;"/>
+            </g>
+        </svg>"""
+        doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+
+        setup_ext = MultiHoopSetup()
+        setup_ext.parse_arguments(["--hoop-preset=brother_100x100", "--seam-style=straight"])
+        setup_ext.document = doc
+        setup_ext.svg = doc.getroot()
+        setup_ext.effect()
+
+        split_ext = MultiHoopSplit()
+        split_ext.parse_arguments([
+            "--overlap-mm=0.8",
+            "--add-registration=True",
+            "--reg-mark-size=5.0",
+        ])
+        split_ext.document = doc
+        split_ext.svg = doc.getroot()
+        split_ext.effect()
+
+        h1_layer = doc.getroot().xpath("//svg:g[@inkscape:label='Hoop 1']", namespaces=inkex.NSS)[0]
+        h2_layer = doc.getroot().xpath("//svg:g[@inkscape:label='Hoop 2']", namespaces=inkex.NSS)[0]
+
+        p1 = h1_layer.xpath(".//svg:path[contains(@id, 'patch_part1')]")[0]
+        p2 = h2_layer.xpath(".//svg:path[contains(@id, 'patch_part2')]")[0]
+        geom1 = FillStitch(p1).shape
+        geom2 = FillStitch(p2).shape
+
+        # Every registration mark in Hoop 1 must NOT intersect Hoop 1's stitching
+        h1_reg = h1_layer.xpath(".//svg:path[starts-with(@id, 'reg_crosshair_h1_')]")
+        self.assertGreater(len(h1_reg), 0)
+        for r_node in h1_reg:
+            bb = r_node.path.bounding_box()
+            c_box = box(bb.left * PIXELS_PER_MM, bb.top * PIXELS_PER_MM, bb.right * PIXELS_PER_MM, bb.bottom * PIXELS_PER_MM)
+            self.assertFalse(c_box.intersects(geom1), f"Crosshair {r_node.get('id')} intersects Hoop 1 stitching!")
+            # Bare fabric exists above Y=10mm and below Y=70mm: crosshairs should be outside object
+            self.assertTrue(bb.bottom <= 10.5 or bb.top >= 69.5, f"Crosshair {bb} not outside [10..70]mm object bounds!")
+
+        # Every registration mark in Hoop 2 must NOT intersect Hoop 2's stitching
+        h2_reg = h2_layer.xpath(".//svg:path[starts-with(@id, 'reg_crosshair_h2_')]")
+        self.assertGreater(len(h2_reg), 0)
+        for r_node in h2_reg:
+            bb = r_node.path.bounding_box()
+            c_box = box(bb.left * PIXELS_PER_MM, bb.top * PIXELS_PER_MM, bb.right * PIXELS_PER_MM, bb.bottom * PIXELS_PER_MM)
+            self.assertFalse(c_box.intersects(geom2), f"Crosshair {r_node.get('id')} intersects Hoop 2 stitching!")
+            self.assertTrue(bb.bottom <= 10.5 or bb.top >= 69.5, f"Crosshair {bb} not outside [10..70]mm object bounds!")
+
+    def test_registration_crosshairs_2x2_grid_disjoint_from_hoop_stitching(self):
+        """
+        Verify that on a 150mm x 150mm object in a 2x2 grid (4 hoops of 100x100mm):
+        Every generated registration crosshair in Hoop k is completely disjoint from
+        Hoop k's stitched fill polygons.
+        """
+        svg_xml = """<svg xmlns="http://www.w3.org/2000/svg"
+                         xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+                         xmlns:inkstitch="http://inkstitch.org/namespace"
+                         width="210mm" height="297mm" viewBox="0 0 210 297">
+            <g id="layer1" inkscape:groupmode="layer">
+                <path id="giant_box" d="M 20 20 L 170 20 L 170 170 L 20 170 Z" style="fill:#3366cc;stroke:none;"/>
+            </g>
+        </svg>"""
+        doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+
+        setup_ext = MultiHoopSetup()
+        setup_ext.parse_arguments(["--hoop-preset=brother_100x100", "--seam-style=straight"])
+        setup_ext.document = doc
+        setup_ext.svg = doc.getroot()
+        setup_ext.effect()
+
+        split_ext = MultiHoopSplit()
+        split_ext.parse_arguments([
+            "--overlap-mm=0.8",
+            "--add-registration=True",
+            "--reg-mark-size=5.0",
+        ])
+        split_ext.document = doc
+        split_ext.svg = doc.getroot()
+        split_ext.effect()
+
+        hoop_layers = doc.getroot().xpath("//svg:g[starts-with(@id, 'hoop_') and @inkscape:groupmode='layer']", namespaces=inkex.NSS)
+        self.assertEqual(len(hoop_layers), 4)
+
+        for idx, h_layer in enumerate(hoop_layers):
+            hoop_num = idx + 1
+            part = h_layer.xpath(f".//svg:path[contains(@id, 'giant_box_part{hoop_num}')]")[0]
+            geom = FillStitch(part).shape
+
+            reg_paths = h_layer.xpath(f".//svg:path[starts-with(@id, 'reg_crosshair_h{hoop_num}_')]")
+            self.assertEqual(len(reg_paths), 4)
+            for r_node in reg_paths:
+                bb = r_node.path.bounding_box()
+                c_box = box(bb.left * PIXELS_PER_MM, bb.top * PIXELS_PER_MM, bb.right * PIXELS_PER_MM, bb.bottom * PIXELS_PER_MM)
+                self.assertFalse(c_box.intersects(geom), f"Crosshair {r_node.get('id')} in Hoop {hoop_num} intersects hoop stitching!")
+
+    def test_satin_column_split_across_seam(self):
+        """
+        Verify that an oversized SatinColumn spanning across hoops (10..170mm):
+        1. Splits its rails with pull-compensation overlap across the seam.
+        2. Produces valid SatinColumn elements in Hoop 1 and Hoop 2.
+        3. Each split part fits within its 100mm hoop.
+        """
+        svg_xml = """<svg xmlns="http://www.w3.org/2000/svg"
+                         xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+                         xmlns:inkstitch="http://inkstitch.org/namespace"
+                         width="210mm" height="297mm" viewBox="0 0 210 297">
+            <g id="layer1" inkscape:groupmode="layer">
+                <path id="wide_satin" d="M 10 30 L 170 30 M 10 40 L 170 40"
+                      style="fill:none;stroke:#000000;stroke-width:1;"/>
+            </g>
+        </svg>"""
+        doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+
+        setup_ext = MultiHoopSetup()
+        setup_ext.parse_arguments(["--hoop-preset=brother_100x100", "--seam-style=straight"])
+        setup_ext.document = doc
+        setup_ext.svg = doc.getroot()
+        setup_ext.effect()
+
+        split_ext = MultiHoopSplit()
+        split_ext.parse_arguments([
+            "--overlap-mm=0.8",
+            "--add-registration=True",
+        ])
+        split_ext.document = doc
+        split_ext.svg = doc.getroot()
+        split_ext.effect()
+
+        h1_layer = doc.getroot().xpath("//svg:g[@inkscape:label='Hoop 1']", namespaces=inkex.NSS)[0]
+        h2_layer = doc.getroot().xpath("//svg:g[@inkscape:label='Hoop 2']", namespaces=inkex.NSS)[0]
+
+        s1_parts = h1_layer.xpath(".//svg:path[contains(@id, 'wide_satin_part1')]")
+        s2_parts = h2_layer.xpath(".//svg:path[contains(@id, 'wide_satin_part2')]")
+        self.assertEqual(len(s1_parts), 1)
+        self.assertEqual(len(s2_parts), 1)
+
+        # Both parts are valid SatinColumn elements
+        sc1 = SatinColumn(s1_parts[0])
+        sc2 = SatinColumn(s2_parts[0])
+        self.assertTrue(sc1.is_valid())
+        self.assertTrue(sc2.is_valid())
+        self.assertEqual(len(sc1.rails), 2)
+        self.assertEqual(len(sc2.rails), 2)
+
+        # Both fit strictly within 100mm hoop width
+        b1 = s1_parts[0].path.bounding_box()
+        b2 = s2_parts[0].path.bounding_box()
+        self.assertLessEqual(b1.width, 100.0)
+        self.assertLessEqual(b2.width, 100.0)
+
+        # Pull compensation overlap: right of part 1 > left of part 2
+        self.assertGreater(b1.right, b2.left)
 
 
 if __name__ == "__main__":

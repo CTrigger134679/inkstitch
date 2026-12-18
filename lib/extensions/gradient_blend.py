@@ -8,7 +8,7 @@ from inkex import Boolean, Group, LinearGradient, Path, PathElement, Stop, error
 from ..elements import node_to_elements
 from ..i18n import _
 from ..svg import get_node_transform
-from ..svg.tags import INKSCAPE_GROUPMODE, INKSCAPE_LABEL
+from ..svg.tags import INKSCAPE_GROUPMODE, INKSCAPE_LABEL, INKSTITCH_ATTRIBS
 from .base import InkstitchExtension
 from .utils.gradient_blender import GradientBlender
 
@@ -191,21 +191,27 @@ class GradientBlend(InkstitchExtension):
         blend_path.style['fill'] = f"url(#{grad_id})"
         blend_path.style['fill-rule'] = 'evenodd'
         blend_path.style['stroke'] = 'none'
-        blend_path.set('inkstitch:fill_method', 'linear_gradient_fill')
+        blend_path.set(INKSTITCH_ATTRIBS['fill_method'], 'linear_gradient_fill')
         blend_path.label = f"Gradient Blend: {result.color1} to {result.color2}"
 
         # Append to target_layer so it is placed at the top of the layer
         target_layer.append(blend_path)
 
         if self.options.trim_mode == "trim":
-            if result.trimmed_d1:
-                inv_t1 = -get_node_transform(node1)
-                p1_trans = Path(result.trimmed_d1).transform(inv_t1)
-                self._update_node_path(node1, str(p1_trans))
-            if result.trimmed_d2:
-                inv_t2 = -get_node_transform(node2)
-                p2_trans = Path(result.trimmed_d2).transform(inv_t2)
-                self._update_node_path(node2, str(p2_trans))
+            if result.trimmed_d1 is not None:
+                if result.trimmed_d1 == "":
+                    node1.style['display'] = 'none'
+                else:
+                    inv_t1 = -get_node_transform(node1)
+                    p1_trans = Path(result.trimmed_d1).transform(inv_t1)
+                    self._update_node_path(node1, str(p1_trans))
+            if result.trimmed_d2 is not None:
+                if result.trimmed_d2 == "":
+                    node2.style['display'] = 'none'
+                else:
+                    inv_t2 = -get_node_transform(node2)
+                    p2_trans = Path(result.trimmed_d2).transform(inv_t2)
+                    self._update_node_path(node2, str(p2_trans))
         elif self.options.trim_mode == "hide":
             node1.style['display'] = 'none'
             node2.style['display'] = 'none'
@@ -217,12 +223,15 @@ class GradientBlend(InkstitchExtension):
         """Update node's path data, converting non-path shapes (rect, circle) to PathElement if needed."""
         if isinstance(node, PathElement):
             node.set('d', path_d)
+            keys_to_remove = [k for k in node.attrib.keys() if 'sodipodi' in k.lower() or k in ('cx', 'cy', 'rx', 'ry', 'r', 'start', 'end')]
+            for k in keys_to_remove:
+                del node.attrib[k]
             return node
 
         new_path = PathElement()
         orig_id = node.get('id')
         for k, v in node.attrib.items():
-            if k not in ('x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r', 'points', 'd', 'id'):
+            if k not in ('x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r', 'points', 'd', 'id') and 'sodipodi' not in k.lower():
                 new_path.set(k, v)
         new_path.set('d', path_d)
 

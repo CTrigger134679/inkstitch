@@ -18,7 +18,7 @@ from inkex import bezier
 import shapely.geometry as sg
 import shapely.ops as so
 from shapely import make_valid, unary_union
-from shapely.geometry import GeometryCollection, LineString, MultiLineString, MultiPolygon, Point, Polygon
+from shapely.geometry import GeometryCollection, LineString, MultiLineString, MultiPolygon, Point, Polygon, box
 
 from ...utils.geometry import ensure_multi_polygon
 
@@ -99,7 +99,16 @@ def _compute_axis_intervals(
         return [(center - hoop_size / 2.0, center + hoop_size / 2.0)]
 
     if span > hoop_size:
-        # Flush outer edges [min_v .. max_v] so all spare capacity maximizes seam overlap
+        # Check spare room across count hoops with eff_overlap
+        max_total_span = count * hoop_size - (count - 1) * eff_overlap
+        if max_total_span > span:
+            spare = max_total_span - span
+            outer_margin = min(spare * 0.4, eff_overlap * 0.8)
+            padded_min = min_v - outer_margin
+            padded_max = max_v + outer_margin
+            padded_span = padded_max - padded_min
+            actual_step = (padded_span - hoop_size) / (count - 1)
+            return [(padded_min + i * actual_step, padded_min + i * actual_step + hoop_size) for i in range(count)]
         actual_step = (span - hoop_size) / (count - 1)
         return [(min_v + i * actual_step, min_v + i * actual_step + hoop_size) for i in range(count)]
 
@@ -278,11 +287,6 @@ def compute_grid_pair_overlaps(
             if ox1 <= ox0:
                 mid = (ba[2] + bb[0]) / 2.0
                 ox0, ox1 = mid - 1.0, mid + 1.0
-            if design_bounds is not None:
-                cy0 = max(oy0, design_bounds[1])
-                cy1 = min(oy1, design_bounds[3])
-                if cy1 > cy0:
-                    oy0, oy1 = cy0, cy1
             pair_overlaps.append({
                 "hoop_a": ha["index"],
                 "hoop_b": hb["index"],
@@ -292,6 +296,7 @@ def compute_grid_pair_overlaps(
                 "col_b": c + 1,
                 "orientation": "vertical",
                 "bounds": (ox0, oy0, ox1, oy1),
+                "design_bounds": design_bounds,
             })
 
     # Vertical neighbors: (r, c) and (r + 1, c) share a horizontal overlap strip
@@ -310,11 +315,6 @@ def compute_grid_pair_overlaps(
             if oy1 <= oy0:
                 mid = (ba[3] + bb[1]) / 2.0
                 oy0, oy1 = mid - 1.0, mid + 1.0
-            if design_bounds is not None:
-                cx0 = max(ox0, design_bounds[0])
-                cx1 = min(ox1, design_bounds[2])
-                if cx1 > cx0:
-                    ox0, ox1 = cx0, cx1
             pair_overlaps.append({
                 "hoop_a": ha["index"],
                 "hoop_b": hb["index"],
@@ -324,6 +324,7 @@ def compute_grid_pair_overlaps(
                 "col_b": c,
                 "orientation": "horizontal",
                 "bounds": (ox0, oy0, ox1, oy1),
+                "design_bounds": design_bounds,
             })
 
     return pair_overlaps
@@ -1015,9 +1016,13 @@ def create_registration_crosshairs(
     seam_bounds: Tuple[float, float, float, float],
     orientation: str = "vertical",
     size_mm: float = 5.0,
+    avoid_geom=None,
+    fallback_avoid_geom=None,
 ) -> List[Dict]:
     """
     Generate needle registration crosshair marks '+' safely inside the overlap zone.
+    Positions marks outside stitched objects on bare fabric whenever possible (Tier 1),
+    or outside the specific hoop's own stitching (Tier 2).
 
     Note: `size_mm` is in the same coordinate units as `seam_bounds`.
 
@@ -1025,26 +1030,119 @@ def create_registration_crosshairs(
         List of dicts: [{'id': str, 'center': (cx, cy), 'path_d': str, 'label': str}, ...]
     """
     x0, y0, x1, y1 = seam_bounds
+    min_x, max_x = min(x0, x1), max(x0, x1)
+    min_y, max_y = min(y0, y1), max(y0, y1)
     r = size_mm / 2.0
-    marks = []
+    clearance = r * 0.35
+    pad_req = r * 1.05
 
-    if orientation == "vertical":
-        cx = (x0 + x1) / 2.0
-        lo_y, hi_y = min(y0, y1), max(y0, y1)
-        h = hi_y - lo_y
-        inset = min(h * 0.4, max(h * 0.18, r * 1.5))
-        cy1 = lo_y + inset
-        cy2 = hi_y - inset
-        points = [("Crosshair A (Top)", (cx, cy1)), ("Crosshair B (Bottom)", (cx, cy2))]
+    pad_x = min(pad_req, (max_x - min_x) * 0.45) if (max_x - min_x) < 2.0 * pad_req else pad_req
+    pad_y = min(pad_req, (max_y - min_y) * 0.45) if (max_y - min_y) < 2.0 * pad_req else pad_req
+
+    cx_min, cx_max = min_x + pad_x, max_x - pad_x
+    cy_min, cy_max = min_y + pad_y, max_y - pad_y
+
+    if avoid_geom is not None and getattr(avoid_geom, "is_empty", False):
+        avoid_geom = None
+    if fallback_avoid_geom is not None and getattr(fallback_avoid_geom, "is_empty", False):
+        fallback_avoid_geom = None
+
+    if avoid_geom is None:
+        if orientation == "vertical":
+            cx = (min_x + max_x) / 2.0
+            h = max_y - min_y
+            inset = min(h * 0.4, max(h * 0.18, r * 1.5))
+            cy1 = min_y + inset
+            cy2 = max_y - inset
+            points = [("Crosshair A (Top)", (cx, cy1)), ("Crosshair B (Bottom)", (cx, cy2))]
+        else:
+            cy = (min_y + max_y) / 2.0
+            w = max_x - min_x
+            inset = min(w * 0.4, max(w * 0.18, r * 1.5))
+            cx1 = min_x + inset
+            cx2 = max_x - inset
+            points = [("Crosshair A (Left)", (cx1, cy)), ("Crosshair B (Right)", (cx2, cy))]
     else:
-        cy = (y0 + y1) / 2.0
-        lo_x, hi_x = min(x0, x1), max(x0, x1)
-        w = hi_x - lo_x
-        inset = min(w * 0.4, max(w * 0.18, r * 1.5))
-        cx1 = lo_x + inset
-        cx2 = hi_x - inset
-        points = [("Crosshair A (Left)", (cx1, cy)), ("Crosshair B (Right)", (cx2, cy))]
+        num_prim = 35
+        num_sec = 9
+        if orientation == "vertical":
+            mid_prim = (cy_min + cy_max) / 2.0
+            mid_sec = (cx_min + cx_max) / 2.0
+            label_a = "Crosshair A (Top)"
+            label_b = "Crosshair B (Bottom)"
+            prim_vals = [cy_min + i * (cy_max - cy_min) / max(1, num_prim - 1) for i in range(num_prim)]
+            sec_vals = [cx_min + i * (cx_max - cx_min) / max(1, num_sec - 1) for i in range(num_sec)]
+            cand_raw = [(cx, cy, cy <= mid_prim, abs(cx - mid_sec)) for cy in prim_vals for cx in sec_vals]
+        else:
+            mid_prim = (cx_min + cx_max) / 2.0
+            mid_sec = (cy_min + cy_max) / 2.0
+            label_a = "Crosshair A (Left)"
+            label_b = "Crosshair B (Right)"
+            prim_vals = [cx_min + i * (cx_max - cx_min) / max(1, num_prim - 1) for i in range(num_prim)]
+            sec_vals = [cy_min + i * (cy_max - cy_min) / max(1, num_sec - 1) for i in range(num_sec)]
+            cand_raw = [(cx, cy, cx <= mid_prim, abs(cy - mid_sec)) for cx in prim_vals for cy in sec_vals]
 
+        candidates = []
+        for cx, cy, is_h1, sec_offset in cand_raw:
+            c_box = box(cx - r - clearance, cy - r - clearance, cx + r + clearance, cy + r + clearance)
+            t1_ok = not c_box.intersects(avoid_geom)
+            d_avoid = c_box.distance(avoid_geom) if t1_ok else 0.0
+            candidates.append({
+                "cx": cx,
+                "cy": cy,
+                "is_h1": is_h1,
+                "sec_offset": sec_offset,
+                "c_box": c_box,
+                "t1_ok": t1_ok,
+                "dist_avoid": d_avoid,
+            })
+
+        t1_h1 = [c for c in candidates if c["t1_ok"] and c["is_h1"]]
+        t1_h2 = [c for c in candidates if c["t1_ok"] and not c["is_h1"]]
+
+        cand_a = None
+        cand_b = None
+
+        if t1_h1 and t1_h2:
+            cand_a = min(t1_h1, key=lambda c: (c["dist_avoid"], c["sec_offset"]))
+            sep_req = size_mm * 2.0
+            separated_h2 = [c for c in t1_h2 if math.hypot(c["cx"] - cand_a["cx"], c["cy"] - cand_a["cy"]) >= sep_req]
+            if separated_h2:
+                cand_b = min(separated_h2, key=lambda c: (c["dist_avoid"], c["sec_offset"]))
+            else:
+                cand_b = min(t1_h2, key=lambda c: (c["dist_avoid"], c["sec_offset"]))
+        elif t1_h1 and not t1_h2:
+            cand_a = min(t1_h1, key=lambda c: (c["dist_avoid"], c["sec_offset"]))
+            cands_far = [c for c in candidates if c["t1_ok"] and math.hypot(c["cx"] - cand_a["cx"], c["cy"] - cand_a["cy"]) >= size_mm * 2.2]
+            if cands_far:
+                cand_b = max(cands_far, key=lambda c: math.hypot(c["cx"] - cand_a["cx"], c["cy"] - cand_a["cy"]))
+        elif t1_h2 and not t1_h1:
+            cand_b = min(t1_h2, key=lambda c: (c["dist_avoid"], c["sec_offset"]))
+            cands_far = [c for c in candidates if c["t1_ok"] and math.hypot(c["cx"] - cand_b["cx"], c["cy"] - cand_b["cy"]) >= size_mm * 2.2]
+            if cands_far:
+                cand_a = max(cands_far, key=lambda c: math.hypot(c["cx"] - cand_b["cx"], c["cy"] - cand_b["cy"]))
+
+        def pick_tier2(half_candidates):
+            if fallback_avoid_geom is not None:
+                t2_ok = [c for c in half_candidates if not c["c_box"].intersects(fallback_avoid_geom)]
+                if t2_ok:
+                    return max(t2_ok, key=lambda c: (c["c_box"].distance(fallback_avoid_geom), -c["sec_offset"]))
+            return max(half_candidates, key=lambda c: (c["c_box"].distance(avoid_geom), -c["sec_offset"]))
+
+        if cand_a is None:
+            cand_a = pick_tier2([c for c in candidates if c["is_h1"]])
+        if cand_b is None:
+            cand_b = pick_tier2([c for c in candidates if not c["is_h1"]])
+
+        # Sort along primary axis so A is first (Top / Left) and B is second (Bottom / Right)
+        coord_a = cand_a["cy"] if orientation == "vertical" else cand_a["cx"]
+        coord_b = cand_b["cy"] if orientation == "vertical" else cand_b["cx"]
+        if coord_a > coord_b:
+            cand_a, cand_b = cand_b, cand_a
+
+        points = [(label_a, (cand_a["cx"], cand_a["cy"])), (label_b, (cand_b["cx"], cand_b["cy"]))]
+
+    marks = []
     for i, (label, (c_x, c_y)) in enumerate(points):
         d = (
             f"M {c_x - r:.2f} {c_y:.2f} L {c_x + r:.2f} {c_y:.2f} "

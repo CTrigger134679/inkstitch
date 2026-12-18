@@ -7,9 +7,11 @@ from io import BytesIO
 import unittest
 import inkex
 
-from lib.elements import node_to_elements
+from lib.elements import iterate_nodes, node_to_elements, nodes_to_elements
 from lib.elements.fill_stitch import FillStitch, MissingCurvedGradientGuideWarning
+from lib.elements.stroke import Stroke
 from lib.extensions.curved_gradient_setup import CurvedGradientSetup, interpolate_color
+from lib.svg.tags import INKSTITCH_ATTRIBS
 
 
 class TestCurvedGradientSetup(unittest.TestCase):
@@ -229,6 +231,167 @@ class TestCurvedGradientSetup(unittest.TestCase):
         self.assertEqual(len(elements), 1)
         sgs = elements[0].to_stitch_groups(previous_stitch_group=None)
         self.assertTrue(len(sgs) >= 2)
+
+    def test_setup_tall_shape_auto_direction_solid_and_gradient(self):
+        """Test that a tall shape (w=20, h=100) generates horizontal curves (~20-25 units wide)."""
+        # Part A: Solid fill
+        svg_xml = """<svg xmlns="http://www.w3.org/2000/svg"
+                         xmlns:inkstitch="https://inkstitch.org/namespace"
+                         width="100mm" height="150mm" viewBox="0 0 100 150">
+            <g id="layer1">
+                <path id="p1" d="M 0 0 L 20 0 L 20 100 L 0 100 Z" style="fill:#00ff00"/>
+            </g>
+        </svg>"""
+        ext = CurvedGradientSetup()
+        ext.parse_arguments(["--direction=auto", "--curve_style=straight", "--line_count=3"])
+        doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+        ext.document = doc
+        ext.svg = doc.getroot()
+
+        p1 = ext.svg.getElementById("p1")
+        ext.svg.selection.set(p1)
+        ext.effect()
+
+        parent = p1.getparent()
+        guide_paths = [child for child in parent if child is not p1]
+        self.assertEqual(len(guide_paths), 3)
+
+        for gp in guide_paths:
+            bbox = gp.bounding_box()
+            # Must be horizontal curves spanning ~20..25 units across X
+            self.assertGreaterEqual(bbox.width, 20.0)
+            self.assertLessEqual(bbox.width, 25.0)
+            # Must be straight horizontal lines (height close to 0)
+            self.assertLess(bbox.height, 1.0)
+
+        # Part B: With default horizontal SVG linear gradient on the tall shape
+        svg_xml_grad = """<svg xmlns="http://www.w3.org/2000/svg"
+                             xmlns:inkstitch="https://inkstitch.org/namespace"
+                             width="100mm" height="150mm" viewBox="0 0 100 150">
+            <defs>
+                <linearGradient id="grad1" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="#ff0000"/>
+                    <stop offset="100%" stop-color="#0000ff"/>
+                </linearGradient>
+            </defs>
+            <g id="layer1">
+                <path id="p2" d="M 0 0 L 20 0 L 20 100 L 0 100 Z" style="fill:url(#grad1)"/>
+            </g>
+        </svg>"""
+        ext2 = CurvedGradientSetup()
+        ext2.parse_arguments(["--direction=auto", "--curve_style=straight", "--line_count=3"])
+        doc2 = inkex.load_svg(BytesIO(svg_xml_grad.encode("utf-8")))
+        ext2.document = doc2
+        ext2.svg = doc2.getroot()
+
+        p2 = ext2.svg.getElementById("p2")
+        ext2.svg.selection.set(p2)
+        ext2.effect()
+
+        parent2 = p2.getparent()
+        guide_paths2 = [child for child in parent2 if child is not p2]
+        self.assertEqual(len(guide_paths2), 3)
+
+        for gp in guide_paths2:
+            bbox = gp.bounding_box()
+            # Untouched default horizontal gradient on tall object should still produce horizontal curves
+            self.assertGreaterEqual(bbox.width, 20.0)
+            self.assertLessEqual(bbox.width, 25.0)
+            self.assertLess(bbox.height, 1.0)
+
+    def test_setup_wide_shape_auto_direction(self):
+        """Test that a wide shape (w=100, h=20) generates vertical curves (~20-25 units high)."""
+        svg_xml = """<svg xmlns="http://www.w3.org/2000/svg"
+                         xmlns:inkstitch="https://inkstitch.org/namespace"
+                         width="150mm" height="100mm" viewBox="0 0 150 100">
+            <g id="layer1">
+                <path id="p1" d="M 0 0 L 100 0 L 100 20 L 0 20 Z" style="fill:#00ff00"/>
+            </g>
+        </svg>"""
+        ext = CurvedGradientSetup()
+        ext.parse_arguments(["--direction=auto", "--curve_style=straight", "--line_count=3"])
+        doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+        ext.document = doc
+        ext.svg = doc.getroot()
+
+        p1 = ext.svg.getElementById("p1")
+        ext.svg.selection.set(p1)
+        ext.effect()
+
+        parent = p1.getparent()
+        guide_paths = [child for child in parent if child is not p1]
+        self.assertEqual(len(guide_paths), 3)
+
+        for gp in guide_paths:
+            bbox = gp.bounding_box()
+            # Must be vertical curves spanning ~20..25 units across Y
+            self.assertGreaterEqual(bbox.height, 20.0)
+            self.assertLessEqual(bbox.height, 25.0)
+            # Must be straight vertical lines (width close to 0)
+            self.assertLess(bbox.width, 1.0)
+
+    def test_guide_curves_ignored_during_stitch_iteration(self):
+        """Verify guide curves have ignore_object set and are not converted to live Stroke elements."""
+        svg_xml = """<svg xmlns="http://www.w3.org/2000/svg"
+                         xmlns:inkstitch="https://inkstitch.org/namespace"
+                         width="100mm" height="100mm" viewBox="0 0 100 100">
+            <g id="layer1">
+                <path id="p1" d="M 10 10 L 90 10 L 90 90 L 10 90 Z" style="fill:#00ff00"/>
+            </g>
+        </svg>"""
+        ext = CurvedGradientSetup()
+        ext.parse_arguments(["--line_count=3"])
+        doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+        ext.document = doc
+        ext.svg = doc.getroot()
+
+        p1 = ext.svg.getElementById("p1")
+        ext.svg.selection.set(p1)
+        ext.effect()
+
+        # Iterate all nodes in the SVG through Ink/Stitch's rendering pipeline
+        nodes = iterate_nodes(ext.svg)
+        elements = nodes_to_elements(nodes)
+
+        # There should be exactly 1 FillStitch and 0 Stroke elements
+        fill_elements = [el for el in elements if isinstance(el, FillStitch)]
+        stroke_elements = [el for el in elements if isinstance(el, Stroke)]
+
+        self.assertEqual(len(fill_elements), 1)
+        self.assertEqual(len(stroke_elements), 0)
+
+        # But FillStitch can still read the guide curves directly from the parent group
+        guides = fill_elements[0].get_curved_gradient_guides()
+        self.assertEqual(len(guides), 3)
+
+    def test_setup_stitch_strategy_gradient_handle(self):
+        """Test CurvedGradientSetup with --stitch_strategy=gradient_handle sets strategy to '2'."""
+        svg_xml = """<svg xmlns="http://www.w3.org/2000/svg"
+                         xmlns:inkstitch="https://inkstitch.org/namespace"
+                         width="100mm" height="100mm" viewBox="0 0 100 100">
+            <defs>
+                <linearGradient id="grad_diag" x1="0" y1="1" x2="1" y2="0">
+                    <stop offset="0%" stop-color="#ff0000"/>
+                    <stop offset="100%" stop-color="#0000ff"/>
+                </linearGradient>
+            </defs>
+            <g id="layer1">
+                <path id="p1" d="M 10 10 L 90 10 L 90 90 L 10 90 Z" style="fill:url(#grad_diag)"/>
+            </g>
+        </svg>"""
+        ext = CurvedGradientSetup()
+        ext.parse_arguments(["--stitch_strategy=gradient_handle"])
+        doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+        ext.document = doc
+        ext.svg = doc.getroot()
+
+        p1 = ext.svg.getElementById("p1")
+        ext.svg.selection.set(p1)
+        ext.effect()
+
+        self.assertEqual(p1.get(INKSTITCH_ATTRIBS['curved_gradient_strategy']), '2')
+        fs = FillStitch(p1)
+        self.assertEqual(fs.curved_gradient_strategy, 2)
 
 
 

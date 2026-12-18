@@ -6,6 +6,8 @@
 
     <param name="notebook" type="notebook">
         <page name="split_settings" gui-text="Split &amp; Overlap">
+            <param name="only_selected" type="boolean" gui-text="Split only selected / setup-targeted objects"
+                   gui-description="Split only selected or setup-targeted objects, leaving other design objects untouched">true</param>
             <param name="overlap_mm" type="float" min="0.0" max="5.0" precision="2" gui-text="Pull-compensation overlap (mm)"
                    gui-description="Extra seam overlap to eliminate visible fabric pull gaps">0.80</param>
             <spacer />

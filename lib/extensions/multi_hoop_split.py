@@ -17,7 +17,9 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import inkex
 from inkex import Boolean, Group, Path, PathElement, errormsg
+from shapely import unary_union
 from shapely.geometry import LineString, MultiPolygon
+from shapely.geometry.base import BaseGeometry
 
 from ..commands import add_layer_commands
 from ..elements import EmbroideryElement, FillStitch, SatinColumn, Stroke, iterate_nodes, nodes_to_elements
@@ -65,6 +67,12 @@ class MultiHoopSplit(InkstitchExtension):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.arg_parser.add_argument("--notebook")
+
+        # Selection scoping
+        self.arg_parser.add_argument(
+            "--only-selected", "--only_selected", type=Boolean, default=True, dest="only_selected",
+            help="Split only selected or setup-targeted objects"
+        )
 
         # Overlap and compensation
         self.arg_parser.add_argument(
@@ -141,6 +149,35 @@ class MultiHoopSplit(InkstitchExtension):
         overlap_px = max(0.0, float(self.options.overlap_mm)) * PIXELS_PER_MM
         reg_size_px = max(1.0, float(self.options.reg_mark_size)) * PIXELS_PER_MM
 
+        # Collect the union of all unsplit target design geometries
+        all_design_shapes = []
+        for item in design_items:
+            if item["type"] == "curved_group":
+                fn = item["data"].get("fill_node")
+                if fn is not None:
+                    try:
+                        all_design_shapes.append(FillStitch(fn).shape)
+                    except Exception:
+                        pass
+                for gn in item["data"].get("guide_nodes", []):
+                    try:
+                        all_design_shapes.append(Stroke(gn).shape)
+                    except Exception:
+                        pass
+            else:
+                elem = item["data"]
+                try:
+                    all_design_shapes.append(elem.shape)
+                except Exception:
+                    pass
+        valid_shapes = [s.buffer(0) if not s.is_valid else s for s in all_design_shapes if s is not None and not s.is_empty]
+        try:
+            all_design_geom = unary_union(valid_shapes) if valid_shapes else None
+        except Exception:
+            all_design_geom = None
+
+        hoop_geoms: Dict[int, List] = {h["index"]: [] for h in hoops_list}
+
         # 3. Create destination hoop layers (in user space, no group scale transform)
         hoop_layers, grid_layers = self._create_hoop_layers(rows, cols)
 
@@ -149,12 +186,21 @@ class MultiHoopSplit(InkstitchExtension):
         for item in design_items:
             if item["type"] == "curved_group":
                 self._split_or_assign_curved_group(
-                    item["data"], v_cuts, h_cuts, grid_boxes, grid_layers, cols, overlap_px
+                    item["data"], v_cuts, h_cuts, grid_boxes, grid_layers, cols, overlap_px, hoop_geoms
                 )
             else:
                 self._split_or_assign_element(
-                    item["data"], v_cuts, h_cuts, grid_boxes, grid_layers, cols, overlap_px, cloned_intact_nodes
+                    item["data"], v_cuts, h_cuts, grid_boxes, grid_layers, cols, overlap_px, cloned_intact_nodes, hoop_geoms
                 )
+
+        # Merge per-hoop stitched geometries for fallback avoidance
+        merged_hoop_geoms: Dict[int, Optional[BaseGeometry]] = {}
+        for h_num, geom_list in hoop_geoms.items():
+            valid_g = [g.buffer(0) if not g.is_valid else g for g in geom_list if g is not None and not g.is_empty]
+            try:
+                merged_hoop_geoms[h_num] = unary_union(valid_g) if valid_g else None
+            except Exception:
+                merged_hoop_geoms[h_num] = None
 
         # 5. Add Basting Boxes (inserted at index 0 before crosshairs, so crosshairs end up at 0 below basting too!)
         if self.options.add_basting_box:
@@ -165,7 +211,9 @@ class MultiHoopSplit(InkstitchExtension):
         # 6. Add Needle Registration Crosshairs at index 0 (FIRST thing stitched / lowest in every hoop group!)
         if self.options.add_registration and len(hoop_layers) >= 2:
             self._add_registration_marks(
-                hoop_layers, hoops_list, pair_overlaps, reg_size_px
+                hoop_layers, hoops_list, pair_overlaps, reg_size_px,
+                all_design_geom=all_design_geom,
+                hoop_geoms=merged_hoop_geoms,
             )
 
         # 7. Hide or archive original design & guides
@@ -347,6 +395,47 @@ class MultiHoopSplit(InkstitchExtension):
             if filtered:
                 design_sel = filtered
 
+        if not design_sel and self.options.only_selected and guides_layer is not None:
+            target_ids_str = guides_layer.get("data-target-ids", "")
+            if target_ids_str:
+                ids = [tid.strip() for tid in target_ids_str.split(",") if tid.strip()]
+                found_nodes = [self.svg.getElementById(tid) for tid in ids]
+                valid_nodes = [n for n in found_nodes if n is not None and not _is_guide_or_backup(n)]
+                if valid_nodes:
+                    design_sel = valid_nodes
+
+        # If a selected node in design_sel is inside a curved-gradient subgroup <g>
+        # (where parent.tag in (SVG_GROUP_TAG, "g") and parent.get(INKSCAPE_GROUPMODE) != "layer"
+        # and parent has a child with gradient_type == "1"), include parent in design_sel
+        # so its sibling guide curves are included with it!
+        if design_sel is not None:
+            expanded = set(design_sel)
+            for n in design_sel:
+                curr = n
+                while curr is not None:
+                    parent = curr.getparent()
+                    if (
+                        parent is not None
+                        and parent.tag in (SVG_GROUP_TAG, "g")
+                        and parent.get(INKSCAPE_GROUPMODE) != "layer"
+                    ):
+                        has_cg = False
+                        for ch in parent:
+                            g_type = (
+                                ch.get(INKSTITCH_ATTRIBS.get("gradient_type", "inkstitch:gradient_type"))
+                                or ch.get("{https://inkstitch.org/namespace}gradient_type")
+                                or ch.get("inkstitch:gradient_type")
+                            )
+                            if str(g_type) == "1":
+                                has_cg = True
+                                break
+                        if has_cg:
+                            expanded.add(parent)
+                            for ch in parent:
+                                expanded.add(ch)
+                    curr = parent
+            design_sel = list(expanded)
+
         nodes = iterate_nodes(self.document.getroot(), selection=design_sel, troubleshoot=True)
         elements = nodes_to_elements(nodes)
         if not elements:
@@ -368,7 +457,12 @@ class MultiHoopSplit(InkstitchExtension):
                 continue
 
             parent = node.getparent()
-            if parent is not None and parent.tag in (SVG_GROUP_TAG, "g") and parent not in cg_by_group_node:
+            if (
+                parent is not None
+                and parent.tag in (SVG_GROUP_TAG, "g")
+                and parent.get(INKSCAPE_GROUPMODE) != "layer"
+                and parent not in cg_by_group_node
+            ):
                 fill_node = None
                 guide_nodes = []
                 for child in parent:
@@ -612,6 +706,7 @@ class MultiHoopSplit(InkstitchExtension):
         grid_layers: Dict[Tuple[int, int], Group],
         cols: int,
         overlap_px: float,
+        hoop_geoms: Optional[Dict[int, List]] = None,
     ):
         """Split or assign a curved gradient group across the hoop grid, keeping guide curves with each piece."""
         fill_node = cg_info["fill_node"]
@@ -633,6 +728,11 @@ class MultiHoopSplit(InkstitchExtension):
             g_clone = self._clone_intact_node_to_parent(
                 cg_info["group_node"], f"_h{hoop_num}", target_layer
             )
+            if hoop_geoms is not None and hoop_num in hoop_geoms:
+                try:
+                    hoop_geoms[hoop_num].append(shape)
+                except Exception:
+                    pass
             # Mark guide curves with ignore_object so they guide the gradient without stitching outside the hoop
             for child in g_clone:
                 if child.tag in EMBROIDERABLE_TAGS:
@@ -660,6 +760,9 @@ class MultiHoopSplit(InkstitchExtension):
             d_px, has_holes = self._polygon_to_pixel_d(poly_part)
             if not d_px:
                 continue
+
+            if hoop_geoms is not None and hoop_num in hoop_geoms:
+                hoop_geoms[hoop_num].append(poly_part)
 
             g_part = Group(attrib={
                 "id": self.svg.get_unique_id(f"curved_gradient_group_part{hoop_num}"),
@@ -698,6 +801,7 @@ class MultiHoopSplit(InkstitchExtension):
         cols: int,
         overlap_px: float,
         cloned_intact_nodes: Set[inkex.BaseElement],
+        hoop_geoms: Optional[Dict[int, List]] = None,
     ):
         """Split or assign a standalone fill, stroke, or satin element across the hoop grid."""
         node = elem.node
@@ -719,6 +823,8 @@ class MultiHoopSplit(InkstitchExtension):
                 rc = next(iter(cell_polys.keys()))
                 hoop_num = rc[0] * cols + rc[1] + 1
                 self._clone_intact_node_to_parent(node, f"_h{hoop_num}", grid_layers[rc])
+                if hoop_geoms is not None and hoop_num in hoop_geoms:
+                    hoop_geoms[hoop_num].append(shape)
                 return
 
             has_also_stroke = elem.stroke_color is not None
@@ -729,6 +835,8 @@ class MultiHoopSplit(InkstitchExtension):
                 if not d_px:
                     continue
                 hoop_num = r * cols + c + 1
+                if hoop_geoms is not None and hoop_num in hoop_geoms:
+                    hoop_geoms[hoop_num].append(poly_part)
                 target_layer = grid_layers[(r, c)]
                 part_elem = self._make_split_path_element(
                     node,
@@ -766,6 +874,8 @@ class MultiHoopSplit(InkstitchExtension):
                 rc = next(iter(cell_lines.keys()))
                 hoop_num = rc[0] * cols + rc[1] + 1
                 self._clone_intact_node_to_parent(node, f"_h{hoop_num}", grid_layers[rc])
+                if hoop_geoms is not None and hoop_num in hoop_geoms:
+                    hoop_geoms[hoop_num].append(mls)
                 return
 
             has_also_fill = elem.fill_color is not None
@@ -775,6 +885,8 @@ class MultiHoopSplit(InkstitchExtension):
                 csp = line_strings_to_csp(seg_list)
                 d_px = str(inkex.paths.CubicSuperPath(csp))
                 hoop_num = r * cols + c + 1
+                if hoop_geoms is not None and hoop_num in hoop_geoms:
+                    hoop_geoms[hoop_num].extend(seg_list)
                 target_layer = grid_layers[(r, c)]
                 part_elem = self._make_split_path_element(
                     node,
@@ -787,7 +899,80 @@ class MultiHoopSplit(InkstitchExtension):
                 target_layer.append(part_elem)
             return
 
-        # 3. SatinColumn or other element types: assign to the grid cell containing its centroid
+        # 3. SatinColumn elements: check if within single hoop box or split rails across seams
+        if isinstance(elem, SatinColumn):
+            try:
+                c_pt = elem.shape.centroid
+                rc = classify_point_in_grid((c_pt.x, c_pt.y), v_cuts, h_cuts, grid_boxes)
+            except Exception:
+                rc = (0, 0)
+
+            box_rc = grid_boxes.get(rc)
+            fits_inside = False
+            try:
+                sb = elem.shape.bounds
+                if box_rc is not None:
+                    fits_inside = (
+                        sb[0] >= box_rc[0]
+                        and sb[1] >= box_rc[1]
+                        and sb[2] <= box_rc[2]
+                        and sb[3] <= box_rc[3]
+                    )
+            except Exception:
+                fits_inside = True
+
+            if fits_inside:
+                cloned_intact_nodes.add(node)
+                hoop_num = rc[0] * cols + rc[1] + 1
+                self._clone_intact_node_to_parent(node, f"_h{hoop_num}", grid_layers.get(rc, grid_layers[(0, 0)]))
+                if hoop_geoms is not None and hoop_num in hoop_geoms:
+                    try:
+                        hoop_geoms[hoop_num].append(elem.shape)
+                    except Exception:
+                        pass
+                return
+
+            # Spans across seam: split rails / subpaths with overlap_px
+            try:
+                mls = elem.shape
+            except Exception:
+                mls = None
+
+            if mls is not None and not mls.is_empty:
+                input_lines = list(ensure_multi_line_string(mls).geoms)
+                cell_lines, was_split = split_linestring_grid(input_lines, v_cuts, h_cuts, grid_boxes, overlap_px)
+                if was_split and cell_lines:
+                    cloned_intact_nodes.add(node)
+                    for (r, c), seg_list in sorted(cell_lines.items()):
+                        if not seg_list:
+                            continue
+                        csp = line_strings_to_csp(seg_list)
+                        d_px = str(inkex.paths.CubicSuperPath(csp))
+                        hoop_num = r * cols + c + 1
+                        target_layer = grid_layers[(r, c)]
+                        part_elem = self._make_split_path_element(
+                            node,
+                            self.svg.get_unique_id(f"{node.get('id', 'satin')}_part{hoop_num}"),
+                            d_px,
+                            target_layer,
+                        )
+                        target_layer.append(part_elem)
+                        if hoop_geoms is not None and hoop_num in hoop_geoms:
+                            hoop_geoms[hoop_num].extend(seg_list)
+                    return
+
+            # Fallback if splitting was not possible
+            cloned_intact_nodes.add(node)
+            hoop_num = rc[0] * cols + rc[1] + 1
+            self._clone_intact_node_to_parent(node, f"_h{hoop_num}", grid_layers.get(rc, grid_layers[(0, 0)]))
+            if hoop_geoms is not None and hoop_num in hoop_geoms:
+                try:
+                    hoop_geoms[hoop_num].append(elem.shape)
+                except Exception:
+                    pass
+            return
+
+        # 4. Other element types: assign to the grid cell containing its centroid
         cloned_intact_nodes.add(node)
         try:
             c_pt = elem.shape.centroid
@@ -796,6 +981,11 @@ class MultiHoopSplit(InkstitchExtension):
             rc = (0, 0)
         hoop_num = rc[0] * cols + rc[1] + 1
         self._clone_intact_node_to_parent(node, f"_h{hoop_num}", grid_layers.get(rc, grid_layers[(0, 0)]))
+        if hoop_geoms is not None and hoop_num in hoop_geoms:
+            try:
+                hoop_geoms[hoop_num].append(elem.shape)
+            except Exception:
+                pass
 
     def _add_registration_marks(
         self,
@@ -803,28 +993,50 @@ class MultiHoopSplit(InkstitchExtension):
         hoops_list: List[Dict],
         pair_overlaps: List[Dict],
         size_px: float,
+        all_design_geom=None,
+        hoop_geoms: Optional[Dict[int, BaseGeometry]] = None,
     ):
         """
         Add needle registration crosshair marks '+' to EVERY participating hoop at index 0
         (the bottom of the hoop group so crosshairs are ALWAYS stitched FIRST).
         """
         marks_per_hoop: Dict[int, List[Dict]] = {h["index"]: [] for h in hoops_list}
+        if hoop_geoms is None:
+            hoop_geoms = {}
 
         for p_idx, pair in enumerate(pair_overlaps):
-            marks = create_registration_crosshairs(
+            ha = pair["hoop_a"]
+            hb = pair["hoop_b"]
+            geom_a = hoop_geoms.get(ha)
+            geom_b = hoop_geoms.get(hb)
+
+            marks_a = create_registration_crosshairs(
                 pair["bounds"],
                 orientation=pair["orientation"],
                 size_mm=size_px,
+                avoid_geom=all_design_geom,
+                fallback_avoid_geom=geom_a,
             )
-            for m in marks:
-                mark_entry = {
-                    "id": f"p{p_idx + 1}_{m['id']}",
-                    "path_d": m["path_d"],
-                }
-                if pair["hoop_a"] in marks_per_hoop:
-                    marks_per_hoop[pair["hoop_a"]].append(mark_entry)
-                if pair["hoop_b"] in marks_per_hoop:
-                    marks_per_hoop[pair["hoop_b"]].append(mark_entry)
+            marks_b = create_registration_crosshairs(
+                pair["bounds"],
+                orientation=pair["orientation"],
+                size_mm=size_px,
+                avoid_geom=all_design_geom,
+                fallback_avoid_geom=geom_b,
+            )
+
+            for m in marks_a:
+                if ha in marks_per_hoop:
+                    marks_per_hoop[ha].append({
+                        "id": f"p{p_idx + 1}_{m['id']}",
+                        "path_d": m["path_d"],
+                    })
+            for m in marks_b:
+                if hb in marks_per_hoop:
+                    marks_per_hoop[hb].append({
+                        "id": f"p{p_idx + 1}_{m['id']}",
+                        "path_d": m["path_d"],
+                    })
 
         for idx, layer in enumerate(hoop_layers):
             hoop_num = idx + 1

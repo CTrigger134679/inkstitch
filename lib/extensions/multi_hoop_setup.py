@@ -11,12 +11,13 @@ wavy cut paths across oversized embroidery designs directly on the Inkscape canv
 
 import inkex
 from inkex import Group, PathElement, Rectangle, TextElement, errormsg
+from shapely import unary_union
 
 from ..commands import add_layer_commands
 from ..elements import iterate_nodes, nodes_to_elements
 from ..i18n import _
 from ..svg import PIXELS_PER_MM, get_correction_transform
-from ..svg.tags import INKSCAPE_GROUPMODE, INKSCAPE_LABEL
+from ..svg.tags import INKSCAPE_GROUPMODE, INKSCAPE_LABEL, INKSTITCH_ATTRIBS, SVG_GROUP_TAG
 from .base import InkstitchExtension
 from .utils.multi_hoop import (
     calculate_hoop_layout,
@@ -80,10 +81,11 @@ class MultiHoopSetup(InkstitchExtension):
 
     def effect(self):
         # Determine design bounding box (in internal pixel space)
-        bounds = self._get_design_bounds()
-        if bounds is None:
+        bounds_res = self._get_design_bounds()
+        if bounds_res is None:
             errormsg(_("No embroiderable objects found in selection or document to set up multi-hooping."))
             return
+        bounds, target_ids, design_geom = bounds_res
 
         hoop_w_mm, hoop_h_mm = get_hoop_dimensions(
             self.options.hoop_preset,
@@ -128,6 +130,10 @@ class MultiHoopSetup(InkstitchExtension):
         guides_layer.set("inkstitch:overlap_margin_mm", str(self.options.overlap_margin))
         guides_layer.set("inkstitch:overlap_margin_px", str(overlap_margin_px))
         guides_layer.set("inkstitch:hoop_count", str(len(layout["hoops"])))
+        if target_ids:
+            guides_layer.set("data-target-ids", ",".join(target_ids))
+        else:
+            guides_layer.attrib.pop("data-target-ids", None)
 
         is_grid = cols > 1 and rows > 1
 
@@ -202,6 +208,7 @@ class MultiHoopSetup(InkstitchExtension):
                 pair["bounds"],
                 orientation=pair["orientation"],
                 size_mm=6.0 * PIXELS_PER_MM,
+                avoid_geom=design_geom,
             )
             for m_idx, mark in enumerate(reg_marks):
                 reg_elem = PathElement(
@@ -232,12 +239,73 @@ class MultiHoopSetup(InkstitchExtension):
         return False
 
     def _get_design_bounds(self):
-        """Compute the bounding box (in pixel space) of selected or all embroiderable elements."""
+        """Compute the bounding box, target selection IDs, and union geometry in pixel space."""
         design_sel = None
+        target_ids = []
         if self.svg.selection:
             filtered = [n for n in self.svg.selection if not self._is_guide_or_backup_node(n)]
             if filtered:
                 design_sel = filtered
+                for n in filtered:
+                    nid = n.get("id")
+                    if nid:
+                        target_ids.append(nid)
+
+                    # If child of a non-layer curved-gradient <g> group is selected, include group and its children
+                    curr = n
+                    while curr is not None:
+                        parent = curr.getparent()
+                        if (
+                            parent is not None
+                            and parent.tag in (SVG_GROUP_TAG, "g")
+                            and parent.get(INKSCAPE_GROUPMODE) != "layer"
+                        ):
+                            has_cg = False
+                            for ch in parent:
+                                g_type = (
+                                    ch.get(INKSTITCH_ATTRIBS.get("gradient_type", "inkstitch:gradient_type"))
+                                    or ch.get("{https://inkstitch.org/namespace}gradient_type")
+                                    or ch.get("inkstitch:gradient_type")
+                                )
+                                if str(g_type) == "1":
+                                    has_cg = True
+                                    break
+                            if has_cg:
+                                pid = parent.get("id")
+                                if pid:
+                                    target_ids.append(pid)
+                                for ch in parent:
+                                    cid = ch.get("id")
+                                    if cid:
+                                        target_ids.append(cid)
+                        curr = parent
+
+                # Also if n itself is a curved-gradient group
+                for n in filtered:
+                    if (
+                        n.tag in (SVG_GROUP_TAG, "g")
+                        and n.get(INKSCAPE_GROUPMODE) != "layer"
+                    ):
+                        has_cg = False
+                        for ch in n:
+                            g_type = (
+                                ch.get(INKSTITCH_ATTRIBS.get("gradient_type", "inkstitch:gradient_type"))
+                                or ch.get("{https://inkstitch.org/namespace}gradient_type")
+                                or ch.get("inkstitch:gradient_type")
+                            )
+                            if str(g_type) == "1":
+                                has_cg = True
+                                break
+                        if has_cg:
+                            nid = n.get("id")
+                            if nid:
+                                target_ids.append(nid)
+                            for ch in n:
+                                cid = ch.get("id")
+                                if cid:
+                                    target_ids.append(cid)
+
+                target_ids = list(dict.fromkeys(target_ids))
 
         nodes = iterate_nodes(self.document.getroot(), selection=design_sel, troubleshoot=True)
         elements = nodes_to_elements(nodes)
@@ -246,6 +314,7 @@ class MultiHoopSetup(InkstitchExtension):
 
         minx, miny, maxx, maxy = float("inf"), float("inf"), float("-inf"), float("-inf")
         found = False
+        geoms = []
 
         for elem in elements:
             if self._is_guide_or_backup_node(elem.node):
@@ -260,13 +329,19 @@ class MultiHoopSetup(InkstitchExtension):
                     maxx = max(maxx, b[2])
                     maxy = max(maxy, b[3])
                     found = True
+                    geoms.append(shape.buffer(0) if not shape.is_valid else shape)
             except Exception:
                 pass
 
         if not found or minx == float("inf"):
             return None
 
-        return minx, miny, maxx, maxy
+        try:
+            design_geom = unary_union(geoms) if geoms else None
+        except Exception:
+            design_geom = None
+
+        return (minx, miny, maxx, maxy), target_ids, design_geom
 
     def _get_or_create_guides_layer(self):
         """Return or create a dedicated 'Multi-Hoop Guides' layer with ignore_layer command."""

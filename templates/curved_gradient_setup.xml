@@ -31,6 +31,7 @@
                    gui-description="How stitch rows will flow across the gradient">
                 <option value="follow_curves">Follow Curves (rows morph along guide curves)</option>
                 <option value="fixed_angle">Fixed Angle (straight tatami rows at Fill Angle)</option>
+                <option value="gradient_handle">Fixed Angle (follow SVG gradient handle on shape)</option>
             </param>
         </page>
 

@@ -122,8 +122,9 @@ manual:
 	$(MAKE) inx
 
 .PHONY: inx
-inx: version locales
-	$(PYTHON_EXECUTABLE) bin/generate-inx-files;
+# inx: version locales
+inx: version
+	$(PYTHON_EXECUTABLE) bin/generate-inx-files
 
 # see action: .github/workflows/translations.yml and https://translate.inkstitch.org
 .PHONY: messages.po

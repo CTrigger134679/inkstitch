@@ -70,6 +70,7 @@ from .select_elements import SelectElements
 from .selection_to_anchor_line import SelectionToAnchorLine
 from .selection_to_guide_line import SelectionToGuideLine
 from .selection_to_pattern import SelectionToPattern
+from .selection_to_ragged_edge_guide import SelectionToRaggedEdgeGuide
 from .sew_stack_editor import SewStackEditor
 from .simulator import Simulator
 from .stitch_plan_preview import StitchPlanPreview
@@ -155,6 +156,7 @@ extensions = [
     SelectionToAnchorLine,
     SelectionToGuideLine,
     SelectionToPattern,
+    SelectionToRaggedEdgeGuide,
     SewStackEditor,
     Simulator,
     StitchPlanPreview,

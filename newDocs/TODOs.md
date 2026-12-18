@@ -4,6 +4,9 @@ This document tracks items that are partially implemented, have known limitation
 
 ---
 
+Want to be able to have a 'ragged' edge of a fill object - this woudl entail some randomness in making the border edge
+Would like to be able to specify (as an option, not required) a direction for the gradient fill lines to all flow so they dont curve
+
 ## 1. Curved Gradient: Two Shapes / Combined Union Object
 
 - **Current Behavior**: When two shapes are selected, `Curved Gradient Setup` extracts the overlapping seam line and end lines as guide curves, but bundles them with only the first shape.

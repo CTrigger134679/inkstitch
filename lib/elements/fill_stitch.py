@@ -20,11 +20,12 @@ from ..stitch_plan import StitchGroup
 from ..stitches import (tatami_fill, circular_fill, contour_fill, cross_stitch,
                         curved_gradient_fill, guided_fill, legacy_fill, linear_gradient_fill,
                         meander_fill, tartan_fill)
-from ..stitches.linear_gradient_fill import gradient_angle
+from ..stitches.linear_gradient_fill import gradient_angle, gradient_start_end
 from ..stitches.running_stitch import bean_stitch
 from ..stitches.utils.cross_stitch import CrossGeometries
 from ..svg import PIXELS_PER_MM
-from ..svg.tags import EMBROIDERABLE_TAGS, INKSCAPE_LABEL, SVG_GROUP_TAG
+from ..svg.tags import (EMBROIDERABLE_TAGS, INKSCAPE_GROUPMODE,
+                        INKSCAPE_LABEL, SVG_GROUP_TAG)
 from ..tartan.utils import get_tartan_settings, get_tartan_stripes
 from ..utils import cache
 from ..utils.geometry import ensure_multi_polygon
@@ -201,12 +202,31 @@ class FillStitch(EmbroideryElement):
         return self.get_int_param('gradient_type', 0)
 
     @property
-    @param('curved_gradient_strategy', _('Curved gradient stitch direction'), type='dropdown', default=0,
-           options=[_("Follow Curves"), _("Fixed Angle")], select_items=[('fill_method', 'linear_gradient_fill'), ('gradient_type', 1)], sort_index=11,
-           tooltip=_('Follow Curves: stitch rows curve and morph along the guide lines.\n'
-                     'Fixed Angle: straight stitch rows at the specified Fill Angle, with color transitions following the guide lines.'))
+    @param('curved_gradient_strategy', _('Gradient stitch direction'), type='dropdown', default=0,
+           options=[
+               _("Follow gradient / curves"),
+               _("Fixed angle (use Fill Angle)"),
+               _("Fixed angle (follow SVG gradient handle)"),
+           ],
+           select_items=[('fill_method', 'linear_gradient_fill')], sort_index=11,
+           tooltip=_('Follow gradient / curves: stitch rows follow the guide curves (curved gradient) '
+                     'or run perpendicular to the SVG linear gradient.\n'
+                     'Fixed angle (use Fill Angle): all stitch rows run in the single direction specified by '
+                     '"Angle of lines of stitches" while colors still transition across the gradient.\n'
+                     'Fixed angle (follow SVG gradient handle): all stitch rows run in the direction of '
+                     'the object\'s SVG linear gradient handle (falling back to Fill Angle if no SVG gradient is set).'))
     def curved_gradient_strategy(self):
         return self.get_int_param('curved_gradient_strategy', 0)
+
+    @property
+    def fixed_gradient_stitch_angle(self):
+        if self.curved_gradient_strategy == 2 and self.gradient is not None:
+            start_pt, end_pt = gradient_start_end(self.node, self.gradient, self.original_shape.bounds)
+            if math.hypot(end_pt[0] - start_pt[0], end_pt[1] - start_pt[1]) > 1e-6:
+                g_angle = gradient_angle(self.node, self.gradient, self.original_shape.bounds)
+                if g_angle is not None:
+                    return -g_angle
+        return self.angle
 
     @property
     @param('curved_gradient_reverse', _('Reverse gradient'), type='boolean', default=False,
@@ -725,6 +745,18 @@ class FillStitch(EmbroideryElement):
         return self.get_boolean_param("fill_underlay", default=True)
 
     @property
+    @param(
+        'fill_underlay_match_gradient',
+        _('Match gradient colors'),
+        tooltip=_('For gradient fills, split the underlay into color zones matching the dominant gradient color '
+                  'in each region instead of using a single solid underlay color.'),
+        group=_('Fill Underlay'),
+        type='boolean',
+        default=True)
+    def fill_underlay_match_gradient(self):
+        return self.get_boolean_param('fill_underlay_match_gradient', True)
+
+    @property
     @param('fill_underlay_angle',
            _('Fill angle'),
            tooltip=_('Default: fill angle + 90 deg. Insert a list for multiple layers separated by a space.'),
@@ -744,8 +776,15 @@ class FillStitch(EmbroideryElement):
                     float(angle)) for angle in underlay_angles]
             except (TypeError, ValueError):
                 return default_value
-        elif self.fill_method == 'linear_gradient_fill' and self.gradient is not None:
-            return [-gradient_angle(self.node, self.gradient)]
+        elif (
+            self.fill_method == 'linear_gradient_fill'
+            and self.gradient_type == 0
+            and self.curved_gradient_strategy == 0
+            and self.gradient is not None
+        ):
+            return [-gradient_angle(self.node, self.gradient, self.original_shape.bounds)]
+        elif self.fill_method == 'linear_gradient_fill' and self.curved_gradient_strategy == 2:
+            return [self.fixed_gradient_stitch_angle + math.pi / 2.0]
         else:
             underlay_angles = default_value
 
@@ -807,6 +846,79 @@ class FillStitch(EmbroideryElement):
         default=True)
     def underlay_underpath(self):
         return self.get_boolean_param('underlay_underpath', True)
+
+    @property
+    @param(
+        'ragged_edge',
+        _('Ragged edge'),
+        type='toggle',
+        group=_('Ragged Edge'),
+        default=False,
+        tooltip=_('Add organic random length variation to stitch row endpoints for a feathered or ragged edge.'))
+    def ragged_edge(self):
+        return self.get_boolean_param('ragged_edge', False)
+
+    @property
+    @param(
+        'ragged_edge_length_mm',
+        _('Ragged length'),
+        type='float',
+        unit='mm',
+        group=_('Ragged Edge'),
+        default=2.0,
+        tooltip=_('Maximum length of the ragged edge variation. Small values (0.5-2 mm) create soft feathering; '
+                  'larger values (4-10 mm) create dramatic ragged/tufted edges.'))
+    def ragged_edge_length(self):
+        return max(0.0, self.get_float_param('ragged_edge_length_mm', 2.0))
+
+    @property
+    @param(
+        'ragged_edge_style',
+        _('Style'),
+        type='dropdown',
+        default=0,
+        options=[_("Feathered (per-row random)"), _("Tufted / Jagged (clustered)")],
+        group=_('Ragged Edge'),
+        tooltip=_('Feathered: independent random length per stitch row.\n'
+                  'Tufted / Jagged: smooth multi-row clumps combined with per-row jitter for dramatic fur/torn edges.'))
+    def ragged_edge_style(self):
+        return self.get_int_param('ragged_edge_style', 0)
+
+    @property
+    @param(
+        'ragged_edge_direction',
+        _('Direction'),
+        type='dropdown',
+        default=0,
+        options=[_("Inward & Outward (centered)"), _("Outward only"), _("Inward only")],
+        group=_('Ragged Edge'),
+        tooltip=_('Whether ragged row ends extend outward, retract inward, or vary symmetrically around the drawn boundary.'))
+    def ragged_edge_direction(self):
+        return self.get_int_param('ragged_edge_direction', 0)
+
+    @property
+    @param(
+        'ragged_edge_sides',
+        _('Apply to'),
+        type='dropdown',
+        default=0,
+        options=[_("All row ends"), _("Row start side only"), _("Row end side only"), _("Near edge guide")],
+        group=_('Ragged Edge'),
+        tooltip=_('Which row endpoints receive ragged variation. "Near edge guide" applies only near a sibling guide path '
+                  'marked with data-ragged-edge-guide="true" or id starting with "ragged_edge_guide".'))
+    def ragged_edge_sides(self):
+        return self.get_int_param('ragged_edge_sides', 0)
+
+    @property
+    @param(
+        'ragged_edge_frequency',
+        _('Tuft frequency'),
+        type='float',
+        default=1.0,
+        group=_('Ragged Edge'),
+        tooltip=_('Controls tuft density for Tufted / Jagged style. Higher values create finer teeth; lower values create broader tufts.'))
+    def ragged_edge_frequency(self):
+        return max(0.1, self.get_float_param('ragged_edge_frequency', 1.0))
 
     @property
     @param('random_seed',
@@ -1047,7 +1159,16 @@ class FillStitch(EmbroideryElement):
         return new_shape
 
     def underlay_shape(self, shape):
-        return self.shrink_or_grow_shape(shape, -self.fill_underlay_inset)
+        extra_inset = 0.0
+        if self.ragged_edge and self.ragged_edge_length > 0:
+            if self.ragged_edge_direction == 0:
+                base_inset = 0.5 * self.ragged_edge_length
+            elif self.ragged_edge_direction == 2:
+                base_inset = self.ragged_edge_length
+            else:
+                base_inset = 0.0
+            extra_inset = base_inset + 0.5 * PIXELS_PER_MM
+        return self.shrink_or_grow_shape(shape, -(self.fill_underlay_inset + extra_inset))
 
     def fill_shape(self, shape):
         return self.shrink_or_grow_shape(shape, self.expand)
@@ -1155,7 +1276,11 @@ class FillStitch(EmbroideryElement):
 
         # sort colors of linear gradient
         if len(shapes) > 1 and self.fill_method == 'linear_gradient_fill':
-            self.color_sort(stitch_groups)
+            underlay_groups = [sg for sg in stitch_groups if any("fill_underlay" in s.tags for s in sg.stitches)]
+            top_groups = [sg for sg in stitch_groups if not any("fill_underlay" in s.tags for s in sg.stitches)]
+            self.color_sort(underlay_groups)
+            self.color_sort(top_groups)
+            stitch_groups = underlay_groups + top_groups
 
         # sort colors of tartan fill
         if len(shapes) > 1 and self.fill_method == 'tartan_fill':
@@ -1198,43 +1323,61 @@ class FillStitch(EmbroideryElement):
         ) for stitch_list in stitch_lists]
 
     def do_underlay(self, shape, starting_point):
-        color = self.color
-        if self.fill_method == 'linear_gradient_fill':
+        if self.fill_method == 'linear_gradient_fill' and self.fill_underlay_match_gradient:
             if self.gradient_type == 1:
-                guides = self.get_curved_gradient_guides()
-                if guides:
-                    color = guides[-1][1] if self.curved_gradient_reverse else guides[0][1]
+                from ..stitches.curved_gradient_fill import get_curved_gradient_underlay_zones
+                zones = get_curved_gradient_underlay_zones(self, shape)
             elif self.gradient is not None:
-                try:
-                    color = self.gradient.stops[0].get_computed_style('stop-color')
-                except ColorError:
-                    color = Color('black')
+                from ..stitches.linear_gradient_fill import get_linear_gradient_underlay_zones
+                zones = get_linear_gradient_underlay_zones(self, shape)
+            else:
+                zones = [(shape, self.color)]
+        else:
+            color = self.color
+            if self.fill_method == 'linear_gradient_fill':
+                if self.gradient_type == 1:
+                    guides = self.get_curved_gradient_guides()
+                    if guides:
+                        color = guides[-1][1] if self.curved_gradient_reverse else guides[0][1]
+                elif self.gradient is not None:
+                    try:
+                        color = self.gradient.stops[0].get_computed_style('stop-color')
+                    except ColorError:
+                        color = Color('black')
+            zones = [(shape, color)]
 
         stitch_groups = []
-        for i in range(len(self.fill_underlay_angle)):
-            underlay = StitchGroup(
-                color=color,
-                tags=("tatami_fill", "fill_underlay"),
-                lock_stitches=self.lock_stitches,
-                stitches=tatami_fill(
-                    shape,
-                    self.fill_underlay_angle[i],
-                    self.fill_underlay_row_spacing,
-                    self.fill_underlay_row_spacing,
-                    self.fill_underlay_max_stitch_length,
-                    self.running_stitch_length,
-                    self.running_stitch_tolerance,
-                    self.staggers,
-                    self.fill_underlay_skip_last,
-                    starting_point,
-                    underpath=self.underlay_underpath
+        for zone_shape, zone_color in zones:
+            for angle in self.fill_underlay_angle:
+                underlay = StitchGroup(
+                    color=zone_color,
+                    tags=("tatami_fill", "fill_underlay"),
+                    lock_stitches=self.lock_stitches,
+                    stitches=tatami_fill(
+                        zone_shape,
+                        angle,
+                        self.fill_underlay_row_spacing,
+                        self.fill_underlay_row_spacing,
+                        self.fill_underlay_max_stitch_length,
+                        self.running_stitch_length,
+                        self.running_stitch_tolerance,
+                        self.staggers,
+                        self.fill_underlay_skip_last,
+                        starting_point,
+                        underpath=self.underlay_underpath
+                    )
                 )
-            )
-            stitch_groups.append(underlay)
-            starting_point = underlay.stitches[-1]
+                stitch_groups.append(underlay)
+                if underlay.stitches:
+                    starting_point = underlay.stitches[-1]
         return stitch_groups, starting_point
 
     def do_tatami_fill(self, shape, starting_point, ending_point):
+        kwargs = {}
+        if self.ragged_edge:
+            from ..stitches.utils.ragged_edge import RaggedEdgeConfig
+            kwargs['ragged_edge_config'] = RaggedEdgeConfig.from_fill(self)
+
         stitch_group = StitchGroup(
             color=self.color,
             tags=("tatami_fill", "fill_top"),
@@ -1259,6 +1402,7 @@ class FillStitch(EmbroideryElement):
                 self.random_seed,
                 self.pull_compensation_px,
                 self.pull_compensation_percent / 100,
+                **kwargs,
             )
         )
         return [stitch_group]
@@ -1432,6 +1576,53 @@ class FillStitch(EmbroideryElement):
         )
         return [stitch_group]
 
+    @staticmethod
+    def _is_ragged_edge_guide(node):
+        return (
+            node.get('data-ragged-edge-guide') == 'true'
+            or 'ragged_edge_guide' in node.get('class', '')
+            or node.get('id', '').startswith('ragged_edge_guide')
+        )
+
+    def get_ragged_edge_guides(self):
+        """
+        Returns a list of LineString guide paths for ragged edge filtering.
+        Checks for:
+        1. Sibling stroke paths in the same non-layer <g> group marked as ragged edge guides
+        2. Marked guide lines when not using curved gradient fill
+        """
+        from .stroke import Stroke
+        from ..marker import get_marker_elements
+
+        guides = []
+        seen_nodes = set()
+
+        parent = self.node.getparent()
+        if parent is not None and (parent.tag == SVG_GROUP_TAG or parent.tag.endswith('g')) and parent.get(INKSCAPE_GROUPMODE) != "layer":
+            for child in parent:
+                if child == self.node or child.tag not in EMBROIDERABLE_TAGS:
+                    continue
+                if not self._is_ragged_edge_guide(child):
+                    continue
+                seen_nodes.add(child)
+                for path in Stroke(child).unclipped_paths:
+                    if len(path) >= 2:
+                        guides.append(shgeo.LineString(path))
+
+        if self.fill_method != 'linear_gradient_fill' or self.gradient_type != 1:
+            marked = get_marker_elements(self.node, "guide-line", False, True)
+            if marked and marked.get('stroke_data'):
+                for item in marked['stroke_data']:
+                    marker_node = item['marker_element']
+                    if marker_node in seen_nodes:
+                        continue
+                    seen_nodes.add(marker_node)
+                    for path in Stroke(marker_node).unclipped_paths:
+                        if len(path) >= 2:
+                            guides.append(shgeo.LineString(path))
+
+        return guides
+
     def get_curved_gradient_guides(self):
         """
         Returns a list of (LineString, inkex.Color) guide curves for curved gradient fill.
@@ -1449,6 +1640,8 @@ class FillStitch(EmbroideryElement):
         if marked and marked.get('stroke_data'):
             for item in marked['stroke_data']:
                 marker_node = item['marker_element']
+                if self._is_ragged_edge_guide(marker_node):
+                    continue
                 elem = EmbroideryElement(marker_node)
                 color = elem.stroke_color or elem.fill_color or self.color
                 stroke = Stroke(marker_node)
@@ -1462,11 +1655,13 @@ class FillStitch(EmbroideryElement):
 
         # 2. Check sibling stroke paths in parent <g> group
         parent = self.node.getparent()
-        if parent is not None and (parent.tag == SVG_GROUP_TAG or parent.tag.endswith('g')):
+        if parent is not None and (parent.tag == SVG_GROUP_TAG or parent.tag.endswith('g')) and parent.get(INKSCAPE_GROUPMODE) != "layer":
             for child in parent:
                 if child == self.node:
                     continue
                 if child.tag not in EMBROIDERABLE_TAGS:
+                    continue
+                if self._is_ragged_edge_guide(child):
                     continue
                 elem = EmbroideryElement(child)
                 color = elem.stroke_color or elem.fill_color
@@ -1481,6 +1676,24 @@ class FillStitch(EmbroideryElement):
                     guides.append((shgeo.LineString(p), color))
 
         return guides
+
+    def get_cache_key_data(self, previous_stitch, next_element):
+        data = []
+        if self.fill_method == 'linear_gradient_fill' and self.gradient_type == 1:
+            for line, color in self.get_curved_gradient_guides():
+                data.append((list(line.coords), str(color)))
+        if self.ragged_edge:
+            from ..stitches.utils.ragged_edge import RAGGED_EDGE_CACHE_VERSION
+            data.append(RAGGED_EDGE_CACHE_VERSION)
+        if self.ragged_edge and self.ragged_edge_sides == 3:
+            data.append([list(line.coords) for line in self.get_ragged_edge_guides()])
+        if self.gradient is not None:
+            try:
+                data.append(self.gradient.get('gradientTransform'))
+                data.append(gradient_start_end(self.node, self.gradient, self.original_shape.bounds))
+            except Exception:
+                pass
+        return data
 
     def do_linear_gradient_fill(self, shape, start, end):
         if self.gradient_type == 1:

@@ -7,6 +7,7 @@
 
 import math
 from itertools import chain, groupby
+from types import SimpleNamespace
 from typing import Iterator
 
 import networkx
@@ -89,12 +90,59 @@ def tatami_fill(
     random_sigma=0.0,
     random_seed="",
     pull_compensation_px=(0, 0),
-    pull_compensation_percent=(0, 0)
+    pull_compensation_percent=(0, 0),
+    ragged_edge_config=None
 ):
     has_pull_compensation = not is_all_zeroes(pull_compensation_px) or not is_all_zeroes(pull_compensation_percent)
     if has_pull_compensation:
         spacing = min(row_spacing, end_row_spacing or row_spacing)
         shape = adjust_shape_for_pull_compensation(shape, angle, spacing, pull_compensation_px, pull_compensation_percent)
+
+    if ragged_edge_config is not None and ragged_edge_config.enabled:
+        from .utils.ragged_edge import (
+            filter_parallel_rows_for_ragged_edge,
+            perturb_straight_segment,
+            preprocess_shape_for_ragged_edge,
+            route_ragged_straight_segments,
+        )
+
+        shape = preprocess_shape_for_ragged_edge(shape, ragged_edge_config)
+        rows = intersect_region_with_grating(shape, angle, row_spacing, end_row_spacing)
+        rows = filter_parallel_rows_for_ragged_edge(rows, shape, ragged_edge_config)
+        if not rows:
+            return fallback(shape, running_stitch_length, running_stitch_tolerance)
+
+        ragged_segs = [
+            perturb_straight_segment(seg[0], seg[-1], row_idx, angle, shape, ragged_edge_config, row_spacing)
+            for row_idx, row in enumerate(rows)
+            for seg in row
+            if len(seg) >= 2
+        ]
+        if not ragged_segs:
+            return fallback(shape, running_stitch_length, running_stitch_tolerance)
+
+        fill_proxy = SimpleNamespace(
+            angle=angle,
+            row_spacing=row_spacing,
+            max_stitch_length=max_stitch_length,
+            running_stitch_length=running_stitch_length,
+            running_stitch_tolerance=running_stitch_tolerance,
+            staggers=staggers,
+            skip_last=skip_last,
+            enable_random_stitch_length=enable_random_stitch_length,
+            random_stitch_length_jitter=random_sigma,
+            random_seed=random_seed,
+        )
+        stitches = route_ragged_straight_segments(
+            ragged_segs,
+            shape,
+            fill_proxy,
+            starting_point=starting_point,
+            ragged_config=ragged_edge_config,
+        )
+        if not stitches:
+            return fallback(shape, running_stitch_length, running_stitch_tolerance)
+        return stitches
 
     rows = intersect_region_with_grating(shape, angle, row_spacing, end_row_spacing)
     if not rows:

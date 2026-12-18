@@ -4,6 +4,7 @@
 # Licensed under the GNU GPL version 3.0 or later.  See the file LICENSE for details.
 
 from io import BytesIO
+import math
 from shapely.geometry import box
 
 import inkex
@@ -383,4 +384,79 @@ def test_gradient_blend_layer_placement_new_layer():
     assert len(top_layer) == 1
     blend_path = top_layer[0]
     assert "linearGradient_blend" in blend_path.style.get("fill", "")
+
+
+def test_gradient_blender_endpoints_clamped_on_elongated_seam():
+    """Verify gradient endpoints are clamped to width_doc when projection span exceeds 1.25 * width_doc."""
+    box1 = box(0, 0, 50, 100)
+    box2 = box(48, 0, 98, 100)
+
+    # 45-degree angle: the 100-height band projected onto 45 degrees has span ~ 70+ doc units
+    # but blend width is only 4mm (~15 doc units)
+    blender = GradientBlender(
+        shape1=box1,
+        shape2=box2,
+        color1="#ff0000",
+        color2="#0000ff",
+        width_mm=4.0,
+        shape_mode="band",
+        auto_angle=False,
+        manual_angle_deg=45.0,
+    )
+    result = blender.blend()
+    assert result is not None
+    dx = result.end_pt[0] - result.start_pt[0]
+    dy = result.end_pt[1] - result.start_pt[1]
+    dist = math.hypot(dx, dy)
+    assert abs(dist - blender.width_doc) < 1e-3
+
+
+def test_gradient_blend_trim_completely_consumed_shape():
+    """Verify that when a shape is completely consumed by the blend band, its display is set to none."""
+    # p1 is tiny (x: 19..20, y: 0..20)
+    # p2 is large (x: 20..50, y: 0..20)
+    # Blend band width is 10mm (~38 units), which completely consumes p1
+    svg_xml = """<svg xmlns="http://www.w3.org/2000/svg"
+                     xmlns:inkstitch="https://inkstitch.org/namespace"
+                     width="50mm" height="50mm" viewBox="0 0 50 50">
+        <defs id="defs1"/>
+        <g id="layer1">
+            <path id="p1" d="M 19 0 L 20 0 L 20 20 L 19 20 Z" style="fill:#ff0000"/>
+            <path id="p2" d="M 20 0 L 50 0 L 50 20 L 20 20 Z" style="fill:#0000ff"/>
+        </g>
+    </svg>"""
+    ext = GradientBlend()
+    ext.parse_arguments(["--blend_width_mm=10.0", "--trim_mode=trim"])
+    doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+    ext.document = doc
+    ext.svg = doc.getroot()
+
+    p1 = ext.svg.getElementById("p1")
+    p2 = ext.svg.getElementById("p2")
+    ext.svg.selection.set(p1, p2)
+    ext.effect()
+
+    assert p1.style.get("display") == "none"
+
+
+def test_gradient_blend_update_node_path_strips_sodipodi():
+    """Verify _update_node_path removes sodipodi attributes so Inkscape does not overwrite trimmed path."""
+    svg_xml = """<svg xmlns="http://www.w3.org/2000/svg"
+                     xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd">
+        <path id="p1" sodipodi:type="arc" sodipodi:cx="10" sodipodi:cy="10" cx="10" cy="10"
+              d="M 0 0 L 20 0 L 20 20 L 0 20 Z" style="fill:#ff0000"/>
+    </svg>"""
+    ext = GradientBlend()
+    doc = inkex.load_svg(BytesIO(svg_xml.encode("utf-8")))
+    ext.document = doc
+    ext.svg = doc.getroot()
+    p1 = ext.svg.getElementById("p1")
+
+    new_d = "M 5 5 L 15 5 L 15 15 L 5 15 Z"
+    res = ext._update_node_path(p1, new_d)
+    assert res.get("d") == new_d
+    assert not any("sodipodi" in k.lower() for k in res.attrib.keys())
+    assert "cx" not in res.attrib
+    assert "cy" not in res.attrib
+
 
